@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fmt::Write;
 use std::process::Command;
 use std::{env, fs, io};
 use std::io::Write as IOWrite;
@@ -8,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 
-use console::style;
 use log::*;
 use program_communicator::socket::ReceiveResult;
 use target_lexicon::Triple;
@@ -1043,6 +1041,7 @@ impl Beaver {
         return Ok(guard.0.contains_key(name));
     }
 
+    // TODO: move to project
     pub fn add_global_cflags(&self, cflags: impl Iterator<Item = String>) -> crate::Result<()> {
         self.global_cflags.write()
             .map_err(|err| BeaverError::LockError(err.to_string()))?
@@ -1065,158 +1064,6 @@ impl Beaver {
     pub fn global_linker_flags(&self) -> crate::Result<RwLockReadGuard<'_, Vec<String>>> {
         self.global_linker_flags.read()
             .map_err(|err| BeaverError::LockError(err.to_string()))
-    }
-
-    /// Used by the CLI
-    pub fn fmt_debug(&self, str: &mut String) -> crate::Result<()> {
-        let current_project_index = self.current_project_index();
-        for (i, project) in self.projects()?.iter().enumerate() {
-            if current_project_index == Some(i) {
-                str.write_fmt(format_args!("{}\n", console::style(project.name()).blue())).map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-            } else {
-                str.write_str(project.name()).map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-                str.write_char('\n').map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-            }
-
-            for target in project.targets()?.iter() {
-                str.write_fmt(format_args!("  {} ({:?}) [{}]\n",
-                    target.name(),
-                    target.language(),
-                    target.artifacts().iter().map(|art| match art {
-                        ArtifactType::Library(lib) => lib.to_string(),
-                        ArtifactType::Executable(exe) => exe.to_string(),
-                    }).intersperse(String::from(", "))
-                    .fold(String::new(), |acc, val| {
-                        let mut acc = acc;
-                        acc.push_str(val.as_str());
-                        acc
-                    })
-                )).map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-                for attr in target.debug_attributes() {
-                    str.write_fmt(format_args!("    {}: {}\n", attr.0, attr.1)).map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-                }
-                for dependency in target.dependencies()?.as_ref() {
-                    if let Some(name) = dependency.ninja_name_not_escaped(self)? {
-                        str.write_fmt(format_args!("    -> {}\n", name)).map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-                    } else {
-                        str.write_fmt(format_args!("    -> {:?}\n", dependency)).map_err(|err| BeaverError::DebugBufferWriteError(err))?;
-                    }
-                }
-            }
-        }
-
-        return Ok(());
-    }
-}
-
-#[derive(Default)]
-pub struct PrintOptions {
-    pub artifacts: bool,
-    pub dependencies: bool,
-    pub sources: bool,
-}
-
-impl Beaver {
-    pub fn print(&self, f: &mut std::fmt::Formatter<'_>, options: PrintOptions) -> std::fmt::Result {
-        let projects = self.projects.read().unwrap();
-        for project in projects.iter() {
-            if project.id().unwrap() == self.project_index.load(Ordering::SeqCst) as usize && self.enable_color {
-                f.write_fmt(format_args!("{}", style(project.name()).blue()))?;
-            } else {
-                f.write_str(project.name())?;
-            }
-            f.write_str("\n")?;
-
-            for target in project.targets().unwrap().iter() {
-                f.write_fmt(format_args!("  {}", target.name()))?;
-                if options.artifacts {
-                    f.write_fmt(format_args!(" ({})", target.artifacts().iter().map(|artifact| match artifact {
-                        ArtifactType::Library(library_artifact_type) => library_artifact_type.to_string(),
-                        ArtifactType::Executable(executable_artifact_type) => executable_artifact_type.to_string(),
-                    }).collect::<Vec<_>>().join(", ")))?;
-                }
-                f.write_str("\n")?;
-                if options.dependencies {
-                    match target.dependencies() {
-                        Ok(dependencies) => {
-                            if dependencies.len() > 0 {
-                                f.write_str("    Dependencies:\n")?;
-                                for dependency in dependencies.iter() {
-                                    self.print_fmt_dependency(f, dependency, &options)?;
-                                }
-                            }
-                        },
-                        Err(err) => f.write_fmt(format_args!("    Couldn't fetch dependencies: {}\n", err))?
-                    }
-                }
-                if options.sources {
-                    if let Some(sources) = match target {
-                        AnyTarget::Library(lib) => match lib {
-                            AnyLibrary::C(library) => library.debug_attributes().iter()
-                                .find(|(k, _)| *k == "sources")
-                                .map(|(_, v)| v.clone()),
-                            _ => None,
-                        },
-                        AnyTarget::Executable(exe) => match exe {
-                            AnyExecutable::C(executable) => executable.debug_attributes().iter()
-                                .find(|(k, _)| *k == "sources")
-                                .map(|(_, v)| v.clone()),
-                            _ => None,
-                        },
-                    } {
-                        f.write_fmt(format_args!("    Sources: {}\n", sources))?;
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    fn print_fmt_dependency(&self, f: &mut std::fmt::Formatter<'_>, dependency: &Dependency, options: &PrintOptions) -> std::fmt::Result {
-        match dependency {
-            Dependency::Library(library_target_dependency) => {
-                let target_name = self.with_project_and_target::<String, BeaverError>(library_target_dependency.target(&self).unwrap()/* should handle this properly */, |_, target| {
-                    Ok(target.name().to_string())
-                }).unwrap();
-                f.write_fmt(format_args!("      - {}", target_name))?;
-                if options.artifacts {
-                    f.write_fmt(format_args!(" ({})", library_target_dependency.artifact(&self).unwrap()))?;
-                }
-                f.write_char('\n')?;
-            },
-            Dependency::Flags { cflags, linker_flags, headers } => {
-                use itertools::Itertools;
-
-                f.write_fmt(format_args!("      - {{ cflags: {}, lflags: {}, headers: {} }}\n",
-                    cflags.as_ref().unwrap_or(&vec![]).join(", "),
-                    linker_flags.as_ref().unwrap_or(&vec![]).join(", "),
-                    headers.as_ref().map(|paths| paths.iter().map(|path| path.to_str().unwrap()).join(", ")).unwrap_or(String::from(""))
-                ))?;
-            },
-            Dependency::CMakeId(id) => {
-                let target_name = self.with_cmake_project_and_library(id, |_, target| {
-                    Ok(target.unwrap().name().to_string())
-                }).unwrap();
-                f.write_fmt(format_args!("      - {}\n", target_name))?;
-            },
-            Dependency::Multi(items) => {
-                for item in items {
-                    self.print_fmt_dependency(f, item, options)?;
-                }
-            },
-            Dependency::File(file) => {
-                f.write_fmt(format_args!("      - {:?}\n", file))?;
-            }
-        }
-
-        Ok(())
-    }
-}
-
-impl std::fmt::Display for Beaver {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.print(f, PrintOptions::default())
     }
 }
 

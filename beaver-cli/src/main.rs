@@ -164,7 +164,10 @@ When the argument is provided, but without a value, then the optimization mode i
             .long_about("List projects and targets from the script file. This will execute the script file, but not any pre-phase hooks")
             .arg(arg!(-a --artifacts "Display the types of artifacts each target produces"))
             .arg(arg!(-d --dependencies "Display the dependencies of each target"))
+            .arg(arg!(--"dependencies-recursive" "Display the dependencies and all the dependencies' dependencies recursively"))
             .arg(arg!(-s --sources "Display the sources of each target"))
+            .arg(arg!(-l --languages "Display all the languages being linked to, this is deferred recursively from the dependencies"))
+            .arg(arg!(-f --flags "Display the cflags and linker flags defined for the target"))
             .args(build_args.iter()))
 
 
@@ -347,11 +350,17 @@ fn run_cli_comand(
             let artifacts = matches.get_flag("artifacts");
             let dependencies = matches.get_flag("dependencies");
             let sources = matches.get_flag("sources");
+            let dependencies_recursive = matches.get_flag("dependencies-recursive");
+            let languages = matches.get_flag("languages");
+            let flags = matches.get_flag("flags");
 
             let print_options = PrintOptions {
                 artifacts,
                 dependencies,
+                dependencies_recursive,
+                languages,
                 sources,
+                flags
             };
             let mut stdout = StdoutWrapper(std::io::stdout().lock());
             let mut formatter = FormattingOptions::new().create_formatter(&mut stdout);

@@ -16,6 +16,7 @@ pub mod tools;
 moduse!(beaver);
 moduse!(error);
 moduse!(optimization_mode);
+moduse!(print);
 
 pub mod traits {
     pub use crate::project::traits::*;
