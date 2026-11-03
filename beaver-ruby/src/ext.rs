@@ -135,22 +135,19 @@ pub trait MagnusFilesConvertExt {
 impl MagnusFilesConvertExt for Files {
     fn try_from_value(value: magnus::Value, base_dir: &Path) -> Result<Self, magnus::Error> where Self: Sized {
        if let Some(str) = magnus::RString::from_value(value) {
-            return Files::from_pat(unsafe { str.as_str()? }, base_dir)
-                .map_err(|err| BeaverRubyError::from(err)).map_err(Into::<magnus::Error>::into);
+            return Ok(Files::from_pat(str.to_string()?, base_dir.to_path_buf()))
         } else if let Some(arr) = magnus::RArray::from_value(value) {
             let rstrarr: Vec<(Option<magnus::RString>, magnus::Value)> = arr.into_iter()
                     .map(|value| (magnus::RString::from_value(value), value))
                     .collect();
             let pats = rstrarr.iter()
-                // .map(|value| (magnus::RString::from_value(value), value))
                 .map(|(string, value)| {
                     match string {
-                        Some(str) => unsafe { str.as_str() },
+                        Some(str) => Ok(str.to_string()),
                         None => Err(BeaverRubyError::IncompatibleType(*value, "String").into()),
                     }
-                }).collect::<Result<Vec<&str>, magnus::Error>>()?;
-            return Files::from_pats(&pats, base_dir)
-                .map_err(|err| BeaverRubyError::from(err)).map_err(Into::<magnus::Error>::into);
+                }).collect::<Result<Vec<String>, magnus::Error>>()?;
+            return Ok(Files::from_pats(pats, base_dir.to_path_buf()));
         } else {
             return Err(BeaverRubyError::IncompatibleType(value, "Array or String").into());
         }

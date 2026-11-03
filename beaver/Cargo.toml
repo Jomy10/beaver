@@ -28,7 +28,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 cmake-file-api = { workspace = true }
 cargo-manifest = { workspace = true }
-globwalk = { workspace = true }
+globtree = { workspace = true }
 atomic_refcell = { workspace = true }
 ouroboros = { workspace = true }
 scoped-env = { workspace = true }
