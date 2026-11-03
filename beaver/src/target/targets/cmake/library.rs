@@ -6,6 +6,7 @@ use target_lexicon::Triple;
 use url::Url;
 
 use crate::backend::{rules, BackendBuilder, BackendBuilderScope, BuildStep};
+use crate::target::c::CLangStd;
 use crate::target::{ArtifactType, Dependency, Language, LibraryArtifactType, Version};
 use crate::traits::{self, TargetType};
 use crate::{Beaver, BeaverError};
@@ -23,6 +24,7 @@ pub struct Library {
     linker_flags: Vec<String>,
     cflags: Vec<String>,
     dependencies: Vec<Dependency>,
+    min_std: Option<CLangStd>
 }
 
 impl Library {
@@ -34,7 +36,8 @@ impl Library {
         artifact_path: PathBuf,
         cflags: Vec<String>,
         linker_flags: Vec<String>,
-        dependencies: Vec<Dependency>
+        dependencies: Vec<Dependency>,
+        min_std: Option<CLangStd>
     ) -> Self {
         Self {
             project_id: None,
@@ -46,7 +49,8 @@ impl Library {
             artifact_path,
             cflags,
             linker_flags,
-            dependencies
+            dependencies,
+            min_std
         }
     }
 }
@@ -208,5 +212,19 @@ impl traits::Library for Library {
 
     fn artifact_output_dir(&self, _project_build_dir: &Path, _triple: &Triple) -> PathBuf {
         self.artifact_path.parent().unwrap().to_path_buf()
+    }
+
+    fn min_cstd(&self) -> Option<crate::target::c::CStd> {
+        match self.min_std {
+            Some(CLangStd::CStd(std)) => Some(std),
+            _ => None
+        }
+    }
+
+    fn min_cxxstd(&self) -> Option<crate::target::c::CxxStd> {
+        match self.min_std {
+            Some(CLangStd::CxxStd(std)) => Some(std),
+            _ => None
+        }
     }
 }

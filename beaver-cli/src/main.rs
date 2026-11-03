@@ -165,6 +165,7 @@ When the argument is provided, but without a value, then the optimization mode i
             .arg(arg!(-a --artifacts "Display the types of artifacts each target produces"))
             .arg(arg!(-d --dependencies "Display the dependencies of each target"))
             .arg(arg!(--"dependencies-recursive" "Display the dependencies and all the dependencies' dependencies recursively"))
+            .arg(arg!(--"dependency-flags" "Display the cflags and linker flags of the dependencies"))
             .arg(arg!(-s --sources "Display the sources of each target"))
             .arg(arg!(-l --languages "Display all the languages being linked to, this is deferred recursively from the dependencies"))
             .arg(arg!(-f --flags "Display the cflags and linker flags defined for the target"))
@@ -351,6 +352,7 @@ fn run_cli_comand(
             let dependencies = matches.get_flag("dependencies");
             let sources = matches.get_flag("sources");
             let dependencies_recursive = matches.get_flag("dependencies-recursive");
+            let dependency_flags = matches.get_flag("dependency-flags");
             let languages = matches.get_flag("languages");
             let flags = matches.get_flag("flags");
 
@@ -358,6 +360,7 @@ fn run_cli_comand(
                 artifacts,
                 dependencies,
                 dependencies_recursive,
+                dependency_flags,
                 languages,
                 sources,
                 flags

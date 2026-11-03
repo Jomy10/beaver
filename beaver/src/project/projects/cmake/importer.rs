@@ -7,6 +7,7 @@ use itertools::Itertools;
 use log::*;
 
 use crate::project::projects;
+use crate::target::c::{CLangStd, CStd, CxxStd};
 use crate::target::cmake;
 use crate::target::{Dependency, ExecutableArtifactType, Language, LibraryArtifactType};
 use crate::traits::{AnyExecutable, AnyLibrary, AnyTarget};
@@ -201,12 +202,25 @@ fn add_library(target: &codemodel_v2::Target, artifact_type: LibraryArtifactType
     }
 
     let mut language: Option<&str> = None;
+    let mut min_c_std = None;
+    let mut min_cxx_std = None;
     let cflags = target.compile_groups.iter().fold(Vec::new(), |acc, compile_group| {
         let mut acc = acc;
         acc.extend(
             compile_group.defines().iter().map(|define| format!("-D{}", define))
                 .chain(compile_group.includes.iter().map(|include| format!("-I{}", include.path.display())))
         );
+
+        if let Some(std) = compile_group.language_standard.as_ref() {
+            if let Some(std) = CStd::parse(&std.standard) {
+                min_c_std = Some(min_c_std.unwrap_or(CStd::C99).max(&std));
+            } else if let Some(std) = CxxStd::parse(&std.standard) {
+                min_cxx_std = Some(min_cxx_std.unwrap_or(CxxStd::Cxx03).max(&std));
+            } else {
+                warn!("Failed to parse C/C++ standard from CMake target {}", std.standard);
+            };
+        }
+
         // TODO: min language standard
         // if let Some(stand) = compile_group.language_standard {
         //     acc.push(format!("-std={}", stand.standard));
@@ -225,8 +239,12 @@ fn add_library(target: &codemodel_v2::Target, artifact_type: LibraryArtifactType
         None => Err(BeaverError::CMakeUnknownLanguage(lang.to_string()))
     }).unwrap_or(Ok(Language::C))?;
 
-    // TODO
-    let linker_flags = vec![];
+    let linker_flags = target.link.as_ref()
+        .map(|link| {
+            link.command_fragments.iter()
+                .map(|frag| frag.fragment.clone())
+                .collect()
+        }).unwrap_or_default();
 
     let dependencies = target.dependencies.iter().map(|dep| {
         Dependency::CMakeId(dep.id.clone())
@@ -242,7 +260,9 @@ fn add_library(target: &codemodel_v2::Target, artifact_type: LibraryArtifactType
                 artifact_path.clone(),
                 cflags,
                 linker_flags,
-                dependencies
+                dependencies,
+                min_c_std.map(|std| CLangStd::CStd(std))
+                    .or_else(|| min_cxx_std.map(|std| CLangStd::CxxStd(std)))
             )
         ))
     );

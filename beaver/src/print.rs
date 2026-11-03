@@ -14,6 +14,7 @@ pub struct PrintOptions {
     pub artifacts: bool,
     pub dependencies: bool,
     pub dependencies_recursive: bool,
+    pub dependency_flags: bool,
     pub languages: bool,
     pub sources: bool,
     pub flags: bool,
@@ -64,6 +65,7 @@ impl Beaver {
                         f.write_str("    All dependencies:\n")?;
                         for dep in deps.iter() {
                             self.print_fmt_dependency(f, &dep, &options, "      - ", "\n")?;
+                            self.print_fmt_dependency_flags(f, &dep, "        - ", "\n")?;
                         }
                     }
 
@@ -139,6 +141,19 @@ impl Beaver {
                 f.write_fmt(format_args!("{}{:?}{}", postfix, file, prefix))?;
             }
         }
+
+        Ok(())
+    }
+
+    fn print_fmt_dependency_flags(&self, f: &mut std::fmt::Formatter<'_>, dependency: &Dependency, prefix: &str, postfix: &str) -> std::fmt::Result {
+        let mut cflags = Vec::new();
+        let mut additional_file_dependencies = Vec::new();
+        dependency.public_cflags(self, &mut cflags, &mut additional_file_dependencies).unwrap();
+        f.write_fmt(format_args!("{}CFlags: {}{}", prefix, cflags.join(" "), postfix))?;
+
+        let mut linker_flags = Vec::new();
+        dependency.linker_flags(self.target_triple(), self, &mut linker_flags, &mut additional_file_dependencies).unwrap();
+        f.write_fmt(format_args!("{}Linker flags: {}{}", prefix, linker_flags.join(" "), postfix))?;
 
         Ok(())
     }

@@ -464,7 +464,7 @@ impl Dependency {
                     if let Some(target) = target {
                         target.link_against_library(project.build_dir(), target.artifact, &triple, out, additional_files)
                     } else {
-                        debug!("dependency unused: {}", cmake_id);
+                        warn!("dependency unused: {}", cmake_id);
                         Ok(())
                     }
                 })
@@ -477,20 +477,32 @@ impl Dependency {
     }
 
     pub(crate) fn min_cstd(&self, context: &Beaver) -> crate::Result<Option<CStd>> {
-        Ok(match self {
+        match self {
             Dependency::Library(lib) => context.with_project_and_library::<_, BeaverError>(lib.target(context)?, |_, lib| {
                 Ok(lib.min_cstd())
-            }).unwrap(),
-            _ => None, // TODO: support in flags()
-        })
+            }),
+            Dependency::CMakeId(cmake_id) => context.with_cmake_project_and_library(cmake_id, |_, lib| {
+                match lib {
+                    Some(lib) => Ok(lib.min_cstd()),
+                    None => Ok(None)
+                }
+            }),
+            _ => Ok(None), // TODO: support in flags()
+        }
     }
 
     pub(crate) fn min_cxxstd(&self, context: &Beaver) -> crate::Result<Option<CxxStd>> {
-        Ok(match self {
+        match self {
             Dependency::Library(lib) => context.with_project_and_library::<_, BeaverError>(lib.target(context)?, |_, lib| {
                 Ok(lib.min_cxxstd())
-            }).unwrap(),
-            _ => None, // TODO: support in flags()
-        })
+            }),
+            Dependency::CMakeId(cmake_id) => context.with_cmake_project_and_library(cmake_id, |_, lib| {
+                match lib {
+                    Some(lib) => Ok(lib.min_cxxstd()),
+                    None => Ok(None)
+                }
+            }),
+            _ => Ok(None), // TODO: support in flags()
+        }
     }
 }
