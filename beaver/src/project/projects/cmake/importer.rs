@@ -221,10 +221,6 @@ fn add_library(target: &codemodel_v2::Target, artifact_type: LibraryArtifactType
             };
         }
 
-        // TODO: min language standard
-        // if let Some(stand) = compile_group.language_standard {
-        //     acc.push(format!("-std={}", stand.standard));
-        // }
         match language {
             None => language = Some(&compile_group.language),
             Some(lang) => if lang != compile_group.language {
@@ -239,7 +235,7 @@ fn add_library(target: &codemodel_v2::Target, artifact_type: LibraryArtifactType
         None => Err(BeaverError::CMakeUnknownLanguage(lang.to_string()))
     }).unwrap_or(Ok(Language::C))?;
 
-    let linker_flags = target.link.as_ref()
+    let linker_flags: Vec<String> = target.link.as_ref()
         .map(|link| {
             link.command_fragments.iter()
                 .map(|frag| frag.fragment.clone())
