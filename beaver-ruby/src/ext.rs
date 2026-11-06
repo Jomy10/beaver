@@ -14,18 +14,38 @@ use utils::UnsafeSendable;
 use crate::ruby_lib::dependency::DependencyWrapper;
 use crate::{BeaverRubyError, block_execute_on};
 
+pub(crate) fn parse_to_string_vec_filter_nil(value: magnus::Value) -> crate::Result<Vec<String>> {
+    if value.is_nil() {
+        Ok(Vec::new())
+    } else if let Some(str) = magnus::RString::from_value(value) {
+        Ok(vec![str.to_string()?])
+    } else if let Some(arr) = magnus::RArray::from_value(value) {
+        let vec = arr.into_iter()
+            .filter(|v| !v.is_nil())
+            .map(|value| {
+                match magnus::RString::from_value(value) {
+                    Some(val) => val.to_string(),
+                    None => Err(BeaverRubyError::IncompatibleType(value, "String").into())
+                }
+            }).collect::<Result<Vec<String>, magnus::Error>>()?;
+        Ok(vec)
+    } else {
+        Err(BeaverRubyError::IncompatibleType(value, "Array or String"))
+    }
+}
+
 /// Parses a ruby string or array into a vector of strings
 pub(crate) fn parse_to_string_vec(value: magnus::Value) -> crate::Result<Vec<String>> {
     if let Some(str) = magnus::RString::from_value(value) {
         Ok(vec![str.to_string()?])
     } else if let Some(arr) = magnus::RArray::from_value(value) {
-        let pubflags = arr.into_iter().map(|value| {
+        let vec = arr.into_iter().map(|value| {
             match magnus::RString::from_value(value) {
                 Some(val) => val.to_string(),
                 None => Err(BeaverRubyError::IncompatibleType(value, "String").into())
             }
         }).collect::<Result<Vec<String>, magnus::Error>>()?;
-        Ok(pubflags)
+        Ok(vec)
     } else {
         Err(BeaverRubyError::IncompatibleType(value, "Array or String"))
     }
@@ -53,7 +73,6 @@ fn parse_lib_dependency_from_str(dep: &str, artifact: Option<LibraryArtifactType
     };
 
     return Ok(LibraryTargetDependency::new_lazy(target_ref, artifact));
-
 }
 
 pub trait MagnusArtifactConvertExt {
@@ -158,23 +177,25 @@ impl MagnusConvertExt for Flags {
     fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
         let ruby = magnus::Ruby::get().unwrap();
 
-        if value.is_kind_of(ruby.class_string()) || value.is_kind_of(ruby.class_array()) {
-            Ok(Flags::new(parse_to_string_vec(value)?, Vec::new()))
+        let res = if value.is_kind_of(ruby.class_string()) || value.is_kind_of(ruby.class_array()) {
+            Ok(Flags::new(parse_to_string_vec_filter_nil(value)?, Vec::new()))
         } else if let Some(hash) = magnus::RHash::from_value(value) {
             let public_flags = if let Some(value) = hash.get(ruby.to_symbol("public")) {
-                parse_to_string_vec(value)?
+                parse_to_string_vec_filter_nil(value)?
             } else {
                 Vec::new()
             };
             let private_flags = if let Some(value) = hash.get(ruby.to_symbol("private")) {
-                parse_to_string_vec(value)?
+                parse_to_string_vec_filter_nil(value)?
             } else {
                 Vec::new()
             };
             Ok(Flags::new(public_flags, private_flags))
         } else {
             Err(BeaverRubyError::IncompatibleType(value, "Array, Hash or String").into())
-        }
+        };
+
+        res
     }
 }
 
@@ -183,15 +204,15 @@ impl MagnusConvertExt for Headers {
         let ruby = magnus::Ruby::get().unwrap();
 
         if value.is_kind_of(ruby.class_string()) || value.is_kind_of(ruby.class_array()) {
-            Ok(Headers::new(parse_to_string_vec(value)?.into_iter().map(|str| PathBuf::from(str)).collect(), Vec::new()))
+            Ok(Headers::new(parse_to_string_vec_filter_nil(value)?.into_iter().map(|str| PathBuf::from(str)).collect(), Vec::new()))
         } else if let Some(hash) = magnus::RHash::from_value(value) {
             let public_headers = if let Some(value) = hash.get(ruby.to_symbol("public")) {
-                parse_to_string_vec(value)?.into_iter().map(|str| PathBuf::from(str)).collect()
+                parse_to_string_vec_filter_nil(value)?.into_iter().map(|str| PathBuf::from(str)).collect()
             } else {
                 Vec::new()
             };
             let private_headers = if let Some(value) = hash.get(ruby.to_symbol("private")) {
-                parse_to_string_vec(value)?.into_iter().map(|str| PathBuf::from(str)).collect()
+                parse_to_string_vec_filter_nil(value)?.into_iter().map(|str| PathBuf::from(str)).collect()
             } else {
                 Vec::new()
             };
@@ -281,9 +302,11 @@ pub trait MagnusConvertContextExt {
 impl MagnusConvertContextExt for Vec<Dependency> {
     fn try_from_value(value: magnus::Value, context: &Beaver) -> Result<Self, magnus::Error> where Self: Sized {
         if let Some(arr) = magnus::RArray::from_value(value) {
-            arr.into_iter().map(|value| {
-                parse_dependency(value, context)
-            }).collect::<crate::Result<Vec<Dependency>>>()
+            arr.into_iter()
+                .filter(|v| !v.is_nil()) // Ignore nil values
+                .map(|value| {
+                    parse_dependency(value, context)
+                }).collect::<crate::Result<Vec<Dependency>>>()
                 .map_err(BeaverRubyError::from)
                 .map_err(Into::into)
         } else {

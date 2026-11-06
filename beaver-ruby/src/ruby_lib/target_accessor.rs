@@ -205,6 +205,14 @@ impl TargetAccessor {
 
         return Ok(DependencyWrapper(dep));
     }
+
+    fn name(&self) -> Result<magnus::RString, magnus::Error> {
+        let ruby = unsafe { magnus::Ruby::get_unchecked() };
+        let context = &CTX.get().unwrap().context();
+        context.with_project_and_target::<magnus::RString, BeaverError>(&TargetRef { target: self.id, project: self.projid }, |_, target| {
+            Ok(ruby.str_new(target.name()))
+        }).map_err(|err| BeaverRubyError::from(err).into())
+    }
 }
 
 pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
@@ -216,6 +224,7 @@ pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
     class.define_method("add_dependency", magnus::method!(TargetAccessor::add_dependency, 1))?;
     class.define_method("artifacts", magnus::method!(TargetAccessor::artifacts, 0))?;
     class.define_method("dep", magnus::method!(TargetAccessor::as_dep, 1))?;
+    class.define_method("name", magnus::method!(TargetAccessor::name, 0))?;
 
     return Ok(());
 }
