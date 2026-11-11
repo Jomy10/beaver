@@ -26,9 +26,10 @@ pub struct Library {
     homepage: Option<Url>,
     license: Option<String>,
 
-    language: Language,
+    language: Option<Language>,
     dependencies: Vec<Dependency>,
 
+    headers: Vec<String>,
     linker_flags: Vec<String>,
     public_cflags: Vec<String>,
 
@@ -43,9 +44,10 @@ impl Library {
         description: Option<String>,
         homepage: Option<Url>,
         license: Option<String>,
-        language: Language,
+        language: Option<Language>,
         dependencies: Vec<Dependency>,
         artifacts: HashMap<LibraryArtifactType, PathBuf>,
+        headers: Vec<String>,
         linker_flags: Vec<String>,
         public_cflags: Vec<String>,
         build_cmd: BuildCommand,
@@ -61,6 +63,7 @@ impl Library {
             language,
             dependencies,
             artifacts,
+            headers,
             linker_flags,
             public_cflags,
             build_cmd,
@@ -99,7 +102,8 @@ impl traits::Target for Library {
     }
 
     fn language(&self) -> Language {
-        self.language
+        // TODO: allow unknown languages
+        self.language.unwrap_or(Language::C)
     }
 
     fn id(&self) -> Option<usize> {
@@ -268,8 +272,9 @@ impl traits::Library for Library {
         Ok(())
     }
 
-    fn public_cflags(&self, _project_base_dir: &Path, _project_build_dir: &Path, collect_into: &mut Vec<String>, _additional_file_dependencies: &mut Vec<PathBuf>) -> crate::Result<()> {
+    fn public_cflags(&self, project_base_dir: &Path, _project_build_dir: &Path, collect_into: &mut Vec<String>, _additional_file_dependencies: &mut Vec<PathBuf>) -> crate::Result<()> {
         collect_into.extend(self.public_cflags.iter().map(|str| str.clone()));
+        collect_into.extend(self.headers.iter().map(|str| format!("-I{}", project_base_dir.join(str).to_str().unwrap())));
         Ok(())
     }
 }

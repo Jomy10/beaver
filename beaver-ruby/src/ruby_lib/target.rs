@@ -198,7 +198,7 @@ fn def_custom_library(args: magnus::RHash) -> Result<TargetAccessor, magnus::Err
         let mut language = Arg::<Language>::new("language");
         // let mut sources = Arg::<Files>::new("sources");
         let mut cflags = Arg::<Vec<String>>::new("cflags");
-        // let mut headers = Arg::<Headers>::new("headers");
+        let mut headers = Arg::<Vec<String>>::new("headers");
         let mut linker_flags = Arg::<Vec<String>>::new("linker_flags");
         let mut artifacts = Arg::<HashMap<LibraryArtifactType, PathBuf>>::new("artifacts");
         let mut dependencies = Arg::<Vec<Dependency>>::new("dependencies");
@@ -242,10 +242,10 @@ fn def_custom_library(args: magnus::RHash) -> Result<TargetAccessor, magnus::Err
                     let flags = Vec::<String>::try_from_value(value)?;
                     cflags.set(flags)?;
                 },
-                // "headers" | "include" => {
-                //     let value = Headers::try_from_value(value)?;
-                //     headers.set(value)?;
-                // },
+                "headers" | "include" => {
+                    let value = Vec::<String>::try_from_value(value)?;
+                    headers.set(value)?;
+                },
                 "linker_flags" | "ldflags" | "lflags" => {
                     let flags = Vec::<String>::try_from_value(value)?;
                     linker_flags.set(flags)?;
@@ -275,9 +275,10 @@ fn def_custom_library(args: magnus::RHash) -> Result<TargetAccessor, magnus::Err
             desc.get_opt(),
             homepage.get_opt(),
             license.get_opt(),
-            language.get()?,
+            language.get_opt(),
             dependencies.get_opt().unwrap_or(Vec::new()),
             artifacts.get()?,
+            headers.get_opt().unwrap_or(Vec::new()),
             linker_flags.get_opt().unwrap_or(Vec::new()),
             cflags.get_opt().unwrap_or(Vec::new()),
             build_cmd.get()?

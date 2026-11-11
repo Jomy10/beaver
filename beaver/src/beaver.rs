@@ -94,6 +94,10 @@ pub struct Beaver {
     /// Indicates wether the symlink to the last built target has been created
     symlink_created: AtomicBool,
 
+    // For beaver 5.0 API
+    // clean_list: OnceLock<CleanList>,
+
+    // TODO: move to project
     pub(crate) global_cflags: RwLock<Vec<String>>,
     pub(crate) global_linker_flags: RwLock<Vec<String>>,
 
@@ -1065,6 +1069,12 @@ impl Beaver {
         self.global_linker_flags.read()
             .map_err(|err| BeaverError::LockError(err.to_string()))
     }
+
+    // pub fn add_to_clean_list(&self, file: String) -> crate::Result<()> {
+    //     Ok(self.clean_list
+    //         .get_or_try_init(|| self.with_current_project(|proj| Ok(proj.build_dir()).and_then(|build_dir| CleanList::new(build_dir.join("CleanList.txt")))))?
+    //         .add_file(file))
+    // }
 }
 
 impl Drop for Beaver {

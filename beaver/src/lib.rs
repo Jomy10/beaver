@@ -8,6 +8,7 @@ pub(crate) mod platform;
 pub(crate) mod cache;
 pub(crate) mod triple;
 pub(crate) mod path;
+pub(crate) mod clean_list;
 pub mod phase_hook;
 pub mod command;
 pub mod project;
