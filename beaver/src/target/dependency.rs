@@ -1,508 +1,760 @@
-use std::ffi::OsString;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io::Read;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 
-use log::*;
-use target_lexicon::Triple;
+use boar::BoasStr;
 
-use crate::target::c::{CStd, CxxStd};
-use crate::{tools, Beaver, BeaverError};
-use crate::traits::{Project, Target};
-use super::traits::Library;
-use super::LibraryArtifactType;
+use crate::target::Target;
+use crate::target::flag_writer::FlagWriter;
+use crate::{Beaver, BeaverError, tools};
+use crate::project::Project;
+use crate::sync::OnceTake;
+use crate::target::params::{ArtifactType, CStd, CxxStd, Language, LibraryArtifactType, TArtifactType, VersionReq};
 
-#[derive(Debug, Clone)]
-pub enum Dependency {
-    Library(LibraryTargetDependency),
-
-    Flags {
-        cflags: Option<Vec<String>>,
-        linker_flags: Option<Vec<String>>,
-        headers: Option<Vec<PathBuf>>,
-    },
-    /// reference to a CMake id
-    CMakeId(String),
-    Multi(Vec<Dependency>),
-    /// A file dependency, this can refer to any file (that isn't a source file)
-    File(PathBuf),
+#[derive(Debug)]
+pub struct Dependency {
+    data: OnceTake<DependencyData>,
+    resolved: OnceLock<Result<DependencyResolved, Arc<BeaverError>>>,
 }
 
 impl Dependency {
-    pub fn hash(&self, context: &Beaver) -> crate::Result<u64> {
-        let mut h = DefaultHasher::new();
-        self.hash_into(context, &mut h)?;
-        return Ok(h.finish());
-    }
-
-    pub fn hash_into<H: Hasher>(&self, context: &Beaver, h: &mut H) -> crate::Result<()> {
-        match self {
-            Dependency::Library(lib) => {
-                h.write_u8(0);
-                let target = lib.target(context)?;
-                h.write_usize(target.project);
-                h.write_usize(target.target);
-                lib.artifact(context)?.hash(h);
-            },
-            Dependency::Flags { cflags, linker_flags, headers } => {
-                h.write_u8(1);
-                if let Some(cflags) = cflags {
-                    h.write_length_prefix(cflags.len());
-                    for cflag in cflags {
-                        h.write_str(cflag);
-                    }
-                } else {
-                    h.write_length_prefix(0);
-                }
-                if let Some(linker_flags) = linker_flags {
-                    h.write_length_prefix(linker_flags.len());
-                    for linker_flag in linker_flags {
-                        h.write_str(linker_flag);
-                    }
-                } else {
-                    h.write_length_prefix(0);
-                }
-                if let Some(headers) = headers {
-                    h.write_length_prefix(headers.len());
-                    for header in headers {
-                        h.write_str(&header.to_string_lossy());
-                    }
-                } else {
-                    h.write_length_prefix(0);
-                }
-            },
-            Dependency::CMakeId(id) => {
-                h.write_u8(2);
-                h.write_str(id);
-            },
-            Dependency::Multi(items) => {
-                h.write_u8(3);
-                h.write_length_prefix(items.len());
-                for item in items {
-                    item.hash_into(context, h)?;
-                }
-            },
-            Dependency::File(path_buf) => {
-                h.write_u8(4);
-                h.write_str(&path_buf.to_string_lossy());
-            },
+    pub fn new(data: DependencyData) -> Self {
+        Self {
+            data: OnceTake::new(data),
+            resolved: OnceLock::new(),
         }
-
-        Ok(())
     }
-}
 
-// Initializers //
+    pub fn resolved(&self) -> crate::Result<&DependencyResolved> {
+        self.resolved.get_or_init(|| self.data.take().unwrap().resolve().map_err(Arc::new))
+            .as_ref()
+            .map_err(|err| BeaverError::Arc(err.clone()))
+    }
 
-pub enum PkgconfigOption<'a> {
-    WithPath(&'a str),
-}
+    pub fn with_artifact(&mut self, a: LibraryArtifactType) -> crate::Result<Self> {
+        let mut data = self.data.clone();
 
-impl<'a> PkgconfigOption<'a> {
-    fn flag_into(&self, args: &mut Vec<OsString>) {
-        match self {
-            Self::WithPath(path) => args.push(OsString::from(format!("--with-path={}", path))),
+        match unsafe { data.borrow_mut() } {
+            Some(d) => {
+                d.set_artifact(a)?;
+                Ok(Self {
+                    data,
+                    resolved: OnceLock::new()
+                })
+            },
+            None => Err(BeaverError::DependencyAlreadyResolved),
         }
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum DependencyTargetProject {
+    Current(Arc<Project>),
+    Lazy(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum DependencyData {
+    Target {
+        project: DependencyTargetProject,
+        target: String,
+        artifact: Option<LibraryArtifactType>,
+        ctx: Weak<Beaver>,
+    },
+    Flags {
+        cflags: Vec<String>,
+        linker_flags: Vec<String>,
+    },
+    PkgConfig {
+        name: String,
+        version_req: Option<VersionReq>,
+        options: Vec<PkgconfigFlagOption>,
+    },
+    System(String),
+    SystemFramework(String),
+}
+
+impl DependencyData {
+    pub fn parse_target(target: &str, weak_ctx: Weak<Beaver>) -> crate::Result<Self> {
+        let mut components = target.split(":");
+        let ret = match (components.next(), components.next(), components.next()) {
+            (Some(proj), Some(target), Some(artifact)) => Ok(Self::Target {
+                project: DependencyTargetProject::Lazy(proj.to_string()),
+                target: target.to_string(),
+                artifact: Some(LibraryArtifactType::parse(artifact)?),
+                ctx: weak_ctx,
+            }),
+            (Some(proj), Some(target), None) => Ok(Self::Target {
+                project: DependencyTargetProject::Lazy(proj.to_string()),
+                target: target.to_string(),
+                artifact: None,
+                ctx: weak_ctx,
+            }),
+            (Some(target), None, None) => Ok(Self::Target {
+                project: DependencyTargetProject::Current(weak_ctx.upgrade().unwrap().get_current_project()?),
+                target: target.to_string(),
+                artifact: None,
+                ctx: weak_ctx,
+            }),
+            _ => {
+                return Err(BeaverError::EmptyDependencyString);
+            }
+        };
+
+        if components.next().is_some() {
+            Err(BeaverError::MangledDependencyString(target.to_string()))
+        } else {
+            ret
+        }
+    }
+
+    pub fn new_flags(cflags: Vec<String>, linker_flags: Vec<String>) -> Self {
+        Self::Flags {
+            cflags,
+            linker_flags,
+        }
+    }
+
+    pub fn new_pkg_config(
+        name: String,
+        version_req: Option<VersionReq>,
+        options: Vec<PkgconfigFlagOption>,
+    ) -> Self {
+        Self::PkgConfig {
+            name,
+            version_req,
+            options,
+        }
+    }
+
+    pub fn new_system(name: String) -> Self {
+        Self::System(name)
+    }
+
+    pub fn new_system_framework(name: String) -> Self {
+        Self::SystemFramework(name)
+    }
+
+    pub fn set_artifact(&mut self, a: LibraryArtifactType) -> crate::Result<()> {
+        match self {
+            DependencyData::Target {
+                project,
+                target,
+                artifact,
+                ctx: _,
+            } => {
+                if let Some(artifact) = artifact {
+                    let name = match project {
+                        DependencyTargetProject::Current(_) => target.to_string(),
+                        DependencyTargetProject::Lazy(s) => format!("{s}:{target}"),
+                    };
+                    return Err(BeaverError::DependencyAlreadyHasArtifact(name, *artifact));
+                }
+                *artifact = Some(a);
+                Ok(())
+            }
+            DependencyData::Flags {
+                cflags: _,
+                linker_flags: _,
+            } => Err(BeaverError::DependencyArtifactCannotBeSet("flags")),
+            DependencyData::PkgConfig {
+                name,
+                version_req: _,
+                options,
+            } => {
+                if let Some(artifact) = options.iter().find(|opt| {
+                    **opt == PkgconfigFlagOption::Shared
+                        || **opt == PkgconfigFlagOption::PreferStatic
+                }) {
+                    return Err(BeaverError::DependencyAlreadyHasArtifact(
+                        name.to_string(),
+                        match artifact {
+                            PkgconfigFlagOption::PreferStatic => LibraryArtifactType::Staticlib,
+                            PkgconfigFlagOption::Shared => LibraryArtifactType::Dynlib,
+                            _ => unreachable!(),
+                        },
+                    ));
+                }
+
+                match a {
+                    LibraryArtifactType::Dynlib => options.push(PkgconfigFlagOption::Pure),
+                    LibraryArtifactType::Staticlib => {
+                        options.push(PkgconfigFlagOption::PreferStatic)
+                    }
+                    a => return Err(BeaverError::PkgConfigArtifactNotSupported(a)),
+                }
+
+                Ok(())
+            }
+            DependencyData::System(_) => Err(BeaverError::DependencyArtifactCannotBeSet("system")),
+            DependencyData::SystemFramework(_) => Err(BeaverError::DependencyArtifactCannotBeSet(
+                "system framework",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+pub enum DependencyResolved {
+    Target(Arc<Target>, LibraryArtifactType),
+    Flags {
+        cflags: Vec<String>,
+        linker_flags: Vec<String>,
+    },
+}
+
+impl DependencyData {
+    fn resolve(self) -> crate::Result<DependencyResolved> {
+        match self {
+            DependencyData::Target {
+                project,
+                target,
+                artifact,
+                ctx,
+            } => {
+                let ctx: Arc<Beaver> = ctx.upgrade().unwrap();
+                let project = match project {
+                    DependencyTargetProject::Current(project) => project,
+                    DependencyTargetProject::Lazy(name) => ctx.get_project_by_name(&name)?,
+                };
+
+                let target = project.get_target_by_name(&target)?;
+                let artifact = artifact.or_else(|| target.default_artifact().map(|a| a.ty.as_library().unwrap()));
+                let Some(artifact) = artifact else {
+                    return Err(BeaverError::NoArtifactsInTarget(target.name.to_string()));
+                };
+
+                Ok(DependencyResolved::Target(target, artifact))
+            }
+            DependencyData::Flags {
+                cflags,
+                linker_flags,
+            } => Ok(DependencyResolved::Flags {
+                cflags,
+                linker_flags,
+            }),
+            DependencyData::PkgConfig {
+                name,
+                version_req,
+                options,
+            } => {
+                let mut flags = vec![OsStr::new("--print-errors")];
+                for option in options {
+                    option.flag_into(&mut flags);
+                }
+
+                let req: String = if let Some(version_req) = version_req {
+                    format!("{} {}", name, version_req)
+                } else {
+                    name.clone()
+                };
+                flags.push(OsStr::new(&req));
+
+                let pkgconf = tools::PKG_CONFIG.get();
+
+                let mut exists_process = Command::new(pkgconf)
+                    .args(&flags)
+                    .arg("--exists")
+                    .spawn()
+                    .map_err(|err| {
+                        BeaverError::io(err, "while checking that package exists with pkg-config")
+                    })?;
+
+                let mut cflags_process = Command::new(pkgconf)
+                    .args(&flags)
+                    .arg("--cflags")
+                    .stderr(Stdio::inherit())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .map_err(|err| {
+                        BeaverError::io(err, "while getting cflags for package using pkg-config")
+                    })?;
+
+                let mut linker_flags_process = Command::new(pkgconf)
+                    .args(&flags)
+                    .arg("--libs")
+                    .stderr(Stdio::inherit())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .map_err(|err| {
+                        BeaverError::io(
+                            err,
+                            "while getting linker flags for package using pkg-config",
+                        )
+                    })?;
+
+                if !exists_process
+                    .wait()
+                    .map_err(|err| {
+                        BeaverError::io(err, "while checking that package exists in pkg-config")
+                    })?
+                    .success()
+                {
+                    _ = cflags_process.kill();
+                    _ = linker_flags_process.kill();
+                    return Err(BeaverError::PkgConfigNotFound(name.clone()));
+                }
+
+                let cflags_status = cflags_process.wait().map_err(|err| {
+                    BeaverError::io(err, "while getting cflags for package using pkg-config")
+                })?;
+                if !cflags_status.success() {
+                    _ = linker_flags_process.kill();
+                    return Err(BeaverError::PkgConfigFailed(name.clone()));
+                }
+                let mut cflags_stdout = cflags_process.stdout.take().expect("piped");
+                let mut buffer = String::new();
+                cflags_stdout
+                    .read_to_string(&mut buffer)
+                    .map_err(|err| BeaverError::io(err, "while reading output from pkg-config"))?;
+                let Some(cflags) = shlex::split(&buffer) else {
+                    _ = linker_flags_process.kill();
+                    return Err(BeaverError::PkgConfigMalformed(buffer));
+                };
+
+                buffer.clear();
+
+                let linker_flags_status = linker_flags_process.wait().map_err(|err| {
+                    BeaverError::io(
+                        err,
+                        "while getting linker flags for package using pkg-config",
+                    )
+                })?;
+                if !linker_flags_status.success() {
+                    return Err(BeaverError::PkgConfigFailed(name.to_string()));
+                }
+                let mut linker_flags_stdout = linker_flags_process.stdout.take().expect("piped");
+                linker_flags_stdout
+                    .read_to_string(&mut buffer)
+                    .map_err(|err| BeaverError::io(err, "while reading output from pkg-config"))?;
+                let Some(linker_flags) = shlex::split(&buffer) else {
+                    return Err(BeaverError::PkgConfigMalformed(buffer));
+                };
+
+                Ok(DependencyResolved::Flags {
+                    cflags,
+                    linker_flags,
+                })
+            }
+            DependencyData::System(name) => Ok(DependencyResolved::Flags {
+                cflags: Vec::new(),
+                linker_flags: vec![format!("-l{}", name)],
+            }),
+            DependencyData::SystemFramework(name) => Ok(DependencyResolved::Flags {
+                cflags: Vec::new(),
+                linker_flags: vec!["-framework".to_string(), name],
+            }),
+        }
+    }
+}
+
+impl DependencyResolved {
+    /// collect all the necessary data for linking against this dependency.
+    /// Does not include the dependency's dependencies
+    pub fn link_against_flags(
+        &self,
+        cflags: &mut FlagWriter,
+        linker_flags: &mut FlagWriter,
+        artifact_implicit_dependencies: &mut Vec<BoasStr<'_>>,
+        // e.g. when generating headers
+        _object_implicit_dependencies: &mut Vec<BoasStr<'_>>,
+        // e.g. static libraries are put in this
+        artifact_input_files: &mut Vec<BoasStr<'_>>,
+        min_cstd: &mut Option<CStd>,
+        min_cxxstd: &mut Option<CxxStd>,
+        // The language of this dependency
+        language: &mut Option<Language>,
+    ) -> crate::Result<()> {
+        match self {
+            DependencyResolved::Target(target, artifact) => {
+                let lib = target.as_lib().unwrap();
+                cflags.extend(lib.cflags.iter());
+                linker_flags.extend(lib.linker_flags.iter());
+
+                target.link_against_flags(*artifact, linker_flags, artifact_implicit_dependencies, artifact_input_files)?;
+
+                if let Some(std) = lib.min_cstd {
+                    *min_cstd = Some(min_cstd.map(|min_std| min_std.max(&std)).unwrap_or(std));
+                } else if let Some(std) = lib.min_cxxstd {
+                    *min_cxxstd = Some(min_cxxstd.map(|min_std| min_std.max(&std)).unwrap_or(std));
+                }
+
+                *language = target.language;
+
+                Ok(())
+            }
+            DependencyResolved::Flags {
+                cflags: dep_cflags,
+                linker_flags: dep_linker_flags,
+            } => {
+                cflags.extend(dep_cflags.iter());
+                linker_flags.extend(dep_linker_flags.iter());
+                Ok(())
+            }
+        }
+    }
+
+    pub fn collect_dependencies<'a>(
+        &'a self,
+        out_deps: &mut HashSet<&'a DependencyResolved>,
+    ) -> crate::Result<()> {
+        match self {
+            DependencyResolved::Target(target, _) => target.collect_dependencies(out_deps),
+            DependencyResolved::Flags {
+                cflags: _,
+                linker_flags: _,
+            } => Ok(()),
+        }
+    }
+
+    pub fn ninja_name(&self) -> Option<Arc<String>> {
+        match self {
+            // TODO: ninja_name -> add artifact
+            DependencyResolved::Target(target, artifact) => Some(target.artifact_ninja_name(ArtifactType::Library(*artifact)).unwrap()),
+            DependencyResolved::Flags {
+                cflags: _,
+                linker_flags: _,
+            } => None,
+        }
+    }
+}
+
+// impl Dependency {
+//     pub fn new_target_from_ref(fut: impl Future<Output = Result<(TargetRef, Option<LibraryArtifactType>), BeaverError>> + Send + 'static, ctx: Weak<Beaver>) -> Self {
+//         let fut = async move {
+//             let (tref, artifact) = fut.await?;
+//             Ok((
+//                 ctx.upgrade().unwrap().get_target_from_ref(tref).await?,
+//                 artifact
+//             ))
+//         };
+//         Self::Target(Lazy::new(fut))
+//     }
+//
+//     pub fn new_target_from_fut(fut: impl Future<Output = Result<(Arc<Target>, Option<LibraryArtifactType>), BeaverError>> + Send + 'static) -> Self {
+//         Self::Target(Lazy::new(fut))
+//     }
+//
+//     pub fn new_target_from_string(target: String, ctx: Weak<Beaver>) -> Self {
+//         Self::Target(Lazy::new(async move {
+//             let ctx: Arc<Beaver> = ctx.upgrade().unwrap();
+//             let mut components = target.split(":");
+//
+//             let ret = match (components.next(), components.next(), components.next()) {
+//                 (Some(proj), Some(target), Some(artifact)) => {
+//                     let target = ctx.get_project_by_name(proj).await?
+//                         .get_target_by_name(target).await?;
+//                     Ok((target, Some(LibraryArtifactType::parse(artifact)?)))
+//                 },
+//                 (Some(proj_or_target), Some(target_or_artifact), None) => {
+//                     if let Ok(proj) = ctx.get_project_by_name(proj_or_target).await {
+//                         let target = proj.get_target_by_name(target_or_artifact).await?;
+//                         Ok((target, None))
+//                     } else {
+//                         let proj = ctx.get_current_project().await?;
+//                         let target = proj.get_target_by_name(proj_or_target).await?;
+//                         Ok((target, Some(LibraryArtifactType::parse(target_or_artifact)?)))
+//                     }
+//                 },
+//                 (Some(target), None, None) => {
+//                     let target = ctx.get_current_project().await?
+//                         .get_target_by_name(target).await?;
+//                     Ok((target, None))
+//                 },
+//                 _ => {
+//                     return Err(BeaverError::EmptyDependencyString);
+//                 }
+//             };
+//
+//             if components.next().is_some() {
+//                 Err(BeaverError::MangledDependencyString(target))
+//             } else {
+//                 ret
+//             }
+//         }))
+//     }
+//
+//     pub fn new_flags(fut: impl Future<Output = Result<DependencyFlags, BeaverError>> + Send + 'static) -> Dependency {
+//         Dependency::Flags(Lazy::new(fut))
+//     }
+//
+//     // TODO: check --link-abi?
+//     pub fn new_pkgconfig(name: impl Into<Cow<'static, str>>, version_req: Option<VersionReq>, options: Vec<PkgconfigFlagOption>) -> Dependency {
+//         let name: Cow<'static, str> = name.into();
+//         Self::new_flags(async move {
+//             let mut flags = vec![OsString::from("--print-errors")];
+//             for option in options {
+//                 option.flag_into(&mut flags);
+//             }
+//
+//             if let Some(version_req) = version_req {
+//                 flags.push(OsString::from(format!("{} {}", name, version_req)));
+//             } else {
+//                 flags.push(OsString::from(name.to_string()));
+//             }
+//
+//             let pkgconf = tools::PKG_CONFIG.get().await;
+//
+//             let mut exists_process = Command::new(pkgconf)
+//                 .args(&flags)
+//                 .arg("--exists")
+//                 .spawn()
+//                 .map_err(|err| BeaverError::io(err, "while checking that package exists with pkg-config"))?;
+//
+//             let mut cflags_process = Command::new(pkgconf)
+//                 .args(&flags)
+//                 .arg("--cflags")
+//                 .stderr(Stdio::inherit())
+//                 .stdout(Stdio::piped())
+//                 .spawn()
+//                 .map_err(|err| BeaverError::io(err, "while getting cflags for package using pkg-config"))?;
+//
+//             let mut linker_flags_process = Command::new(pkgconf)
+//                 .args(&flags)
+//                 .arg("--libs")
+//                 .stderr(Stdio::inherit())
+//                 .stdout(Stdio::piped())
+//                 .spawn()
+//                 .map_err(|err| BeaverError::io(err, "while getting linker flags for package using pkg-config"))?;
+//
+//             if !exists_process.wait().await
+//                 .map_err(|err| BeaverError::io(err, "while checking that package exists in pkg-config"))?
+//                 .success()
+//             {
+//                 _ = cflags_process.kill();
+//                 _ = linker_flags_process.kill();
+//                 return Err(BeaverError::PkgConfigNotFound(name.clone().into_owned()));
+//             }
+//
+//             let cflags_status = cflags_process.wait().await.map_err(|err| BeaverError::io(err, "while getting cflags for package using pkg-config"))?;
+//             if !cflags_status.success() {
+//                 _ = linker_flags_process.kill();
+//                 return Err(BeaverError::PkgConfigFailed(name.to_string()));
+//             }
+//             let mut cflags_stdout = cflags_process.stdout.take().expect("piped");
+//             let mut buffer = String::new();
+//             cflags_stdout.read_to_string(&mut buffer).await
+//                 .map_err(|err| BeaverError::io(err, "while reading output from pkg-config"))?;
+//             let Some(cflags) = shlex::split(&buffer) else {
+//                 _ = linker_flags_process.kill();
+//                 return Err(BeaverError::PkgconfigMalformed(buffer));
+//             };
+//
+//             buffer.clear();
+//
+//             let linker_flags_status = linker_flags_process.wait().await.map_err(|err| BeaverError::io(err, "while getting linker flags for package using pkg-config"))?;
+//             if !linker_flags_status.success() {
+//                 return Err(BeaverError::PkgConfigFailed(name.to_string()));
+//             }
+//             let mut linker_flags_stdout = linker_flags_process.stdout.take().expect("piped");
+//             linker_flags_stdout.read_to_string(&mut buffer).await
+//                 .map_err(|err| BeaverError::io(err, "while reading output from pkg-config"))?;
+//             let Some(linker_flags) = shlex::split(&buffer) else {
+//                 return Err(BeaverError::PkgconfigMalformed(buffer));
+//             };
+//
+//             Ok(DependencyFlags { cflags, linker_flags })
+//         })
+//     }
+//
+//     pub fn new_system(name: String) -> Dependency {
+//         Dependency::System(name)
+//     }
+//
+//     async fn get_lib<'a>(&'a self, tref: &'a Lazy<(Arc<Target>, Option<LibraryArtifactType>)>) -> Result<&'a Library, Boa<'a, BeaverError>> {
+//         let (target, _) = tref.get().await.map_err(|err| Boa::Borrowed(err))?;
+//         target.as_lib().map_err(Boa::Owned)
+//     }
+//
+//     async fn get_target<'a>(&'a self, tref: &'a Lazy<(Arc<Target>, Option<LibraryArtifactType>)>) -> Result<&'a Target, Boa<'a, BeaverError>> {
+//         let (target, _) = tref.get().await.map_err(|err| Boa::Borrowed(err))?;
+//         Ok(&*target)
+//     }
+//
+//     pub async fn link_against_flags(&self,
+//         cflags: &mut FlagWriter,
+//         linker_flags: &mut FlagWriter,
+//         implicit_dependencies: &mut Vec<BoasStr<'_>>,
+//         // e.g. static libraries are put in this
+//         input_files: &mut Vec<BoasStr<'_>>,
+//         min_cstd: &mut Option<CStd>,
+//         min_cxxstd: &mut Option<CxxStd>,
+//         // The language of this dependency
+//         language: &mut Option<Language>,
+//     ) -> Result<(), Boa<'_, BeaverError>> {
+//         match self {
+//             Dependency::Target(tref) => {
+//                 let (target, artifact) = tref.get().await.map_err(|err| Boa::Borrowed(err))?;
+//                 let lib = target.as_lib().unwrap();
+//                 cflags.extend(lib.cflags.iter())?;
+//                 linker_flags.extend(lib.linker_flags.iter())?;
+//
+//                 let Some(artifact) = artifact.or_else(|| lib.default_artifact()) else {
+//                     return Err(Boa::Owned(BeaverError::NoArtifactsInTarget(target.name.to_string())));
+//                 };
+//                 target.link_against_flags(
+//                     artifact,
+//                     linker_flags,
+//                     implicit_dependencies,
+//                     input_files
+//                 ).await?;
+//
+//                 if let Some(std) = lib.min_cstd {
+//                     *min_cstd = Some(min_cstd
+//                         .map(|min_std| min_std.max(&std))
+//                         .unwrap_or(std));
+//                 } else if let Some(std) = lib.min_cxxstd {
+//                     *min_cxxstd = Some(min_cxxstd
+//                         .map(|min_std| min_std.max(&std))
+//                         .unwrap_or(std));
+//                 }
+//
+//                 *language = target.language;
+//             },
+//             Dependency::Flags(flags) => {
+//                 let flags = flags.get().await?;
+//                 linker_flags.extend(flags.linker_flags.iter())?;
+//                 cflags.extend(flags.cflags.iter())?;
+//             },
+//             Dependency::System(name) => {
+//                 linker_flags.write_flag(&format!("-l{}", name))?;
+//             }
+//         }
+//
+//         Ok(())
+//     }
+//
+//     pub async fn min_cstd(&self) -> Result<Option<CStd>, Boa<'_, BeaverError>> {
+//         match self {
+//             Dependency::Target(tref) => {
+//                 Ok(self.get_lib(tref).await?.min_cstd)
+//             },
+//             Dependency::Flags(_) => Ok(None),
+//             Dependency::System(_) => Ok(None),
+//         }
+//     }
+//
+//     pub async fn min_cxxstd(&self) -> Result<Option<CxxStd>, Boa<'_, BeaverError>> {
+//         match self {
+//             Dependency::Target(tref) => {
+//                 Ok(self.get_lib(tref).await?.min_cxxstd)
+//             },
+//             Dependency::Flags(_) => Ok(None),
+//             Dependency::System(_) => Ok(None),
+//         }
+//     }
+//
+//     pub async fn language(&self) -> Result<Option<Language>, Boa<'_, BeaverError>> {
+//         match self {
+//             Dependency::Target(tref) => {
+//                 Ok(self.get_target(tref).await?.language)
+//             },
+//             Dependency::Flags(_) => Ok(None),
+//             Dependency::System(_) => Ok(None),
+//         }
+//     }
+//
+//     /// Collect the dependency's dependencies recursively
+//     pub async fn collect_dependencies<'a>(&'a self, out_deps: &mut HashMap<blake3::Hash, &'a Dependency>) -> Result<(), Boa<'a, BeaverError>> {
+//         match self {
+//             Dependency::Target(tref) => {
+//                 self.get_target(tref).await?
+//                     .collect_dependencies(out_deps).await?;
+//             },
+//             Dependency::Flags(_) => {},
+//             Dependency::System(_) => {},
+//         }
+//         Ok(())
+//     }
+//
+//     pub async fn hash(&self) -> Result<blake3::Hash, Boa<'_, BeaverError>> {
+//         let mut hasher = blake3::Hasher::new();
+//         match self {
+//             Dependency::Target(tref) => {
+//                 let target = self.get_target(tref).await?;
+//                 hasher.update(0_u8.to_le_bytes().as_slice());
+//                 hasher.update(target.id.unwrap().to_le_bytes().as_slice());
+//                 hasher.update(target.projid.to_le_bytes().as_slice());
+//             },
+//             Dependency::Flags(flags) => {
+//                 let flags = flags.get().await?;
+//                 hasher.update(1_u8.to_le_bytes().as_slice());
+//                 for cflag in &flags.cflags {
+//                     hasher.update(cflag.as_bytes());
+//                     hasher.update(0_u64.to_le_bytes().as_slice());
+//                 }
+//                 hasher.update(0_u64.to_le_bytes().as_slice());
+//                 for flag in &flags.linker_flags {
+//                     hasher.update(flag.as_bytes());
+//                     hasher.update(0_u64.to_le_bytes().as_slice());
+//                 }
+//             },
+//             Dependency::System(name) => {
+//                 hasher.update(2_u8.to_le_bytes().as_slice());
+//                 hasher.update(name.as_bytes());
+//             }
+//         }
+//
+//         Ok(hasher.finalize())
+//     }
+//
+//     pub async fn ninja_name(&self) -> Result<Option<&str>, Boa<'_, BeaverError>> {
+//         match self {
+//             Dependency::Target(tref) => {
+//                 let target = self.get_target(tref).await?;
+//                 return Ok(Some(&target.ninja_name));
+//             },
+//             Dependency::Flags(_) => Ok(None),
+//             Dependency::System(_) => Ok(None),
+//         }
+//     }
+// }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PkgconfigFlagOption {
     PreferStatic,
+    ExistsCflags,
+    KeepSystemLibs,
+    KeepSystemCflags,
+    Pure,
+    Shared,
+    // MaximumTraverseDepth(i32),
+    NoProvides,
+    NoUninstalled,
+    // WithPath(String),
+    NoCache,
 }
 
 impl PkgconfigFlagOption {
-    fn flag_into(&self, args: &mut Vec<OsString>) {
+    fn flag_into(&self, args: &mut Vec<&OsStr>) {
         match self {
-            Self::PreferStatic => args.push(OsString::from("--static")),
-        }
-    }
-}
-
-// Constructors
-impl Dependency {
-    // TODO: use pkg_config crate
-    pub fn pkgconfig(name: &str, version_contstraint: Option<&str>, options: &[PkgconfigOption], flag_options: &[PkgconfigFlagOption]) -> crate::Result<Dependency> {
-        let mut exists_args: Vec<OsString> = vec![OsString::from("--exists"), OsString::from(name), OsString::from("--print-errors")];
-        for option in options {
-            option.flag_into(&mut exists_args);
-        }
-        if let Some(version_contraint) = version_contstraint {
-            let mut chars = version_contraint.chars();
-            match chars.next() {
-                Some('=') => {
-                    exists_args.push(OsString::from(format!("--exact-version")));
-                    exists_args.push(OsString::from(chars.collect::<String>()))
-                },
-                Some('>') => {
-                    if chars.next() != Some('=') {
-                        return Err(BeaverError::PkgconfigMalformedVersionRequirement(version_contraint.to_string()));
-                    }
-                    exists_args.push(OsString::from(format!("--atleast-version")));
-                    exists_args.push(OsString::from(chars.collect::<String>()));
-                },
-                Some('<') => {
-                    if chars.next() != Some('=') {
-                        return Err(BeaverError::PkgconfigMalformedVersionRequirement(version_contraint.to_string()));
-                    }
-                    exists_args.push(OsString::from(format!("--max-version")));
-                    exists_args.push(OsString::from(chars.collect::<String>()));
-                },
-                _ => return Err(BeaverError::PkgconfigMalformedVersionRequirement(version_contraint.to_string()))
-            }
-        }
-        trace!("Invoking pkg-config exists for {} with args {:?}", name, &exists_args);
-        let mut exists_process = Command::new(tools::pkgconf.as_os_str())
-            .args(exists_args)
-            .spawn()?;
-
-        let mut flags_args: Vec<OsString> = vec![OsString::from("--cflags"), OsString::from(name), OsString::from("--print-errors")];
-        for option in options {
-            option.flag_into(&mut flags_args);
-        }
-        for flag_option in flag_options {
-            flag_option.flag_into(&mut flags_args);
-        }
-        trace!("Invoking pkg-config for {} with args {:?}", name, &flags_args);
-        let mut cflags_process = Command::new(tools::pkgconf.as_os_str())
-            .args(&flags_args)
-            .stderr(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        flags_args[0] = OsString::from("--libs");
-        trace!("Invoking pkg-config for {} with args {:?}", name, &flags_args);
-        let mut linker_flags_process = Command::new(tools::pkgconf.as_os_str())
-            .args(flags_args)
-            .stderr(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .spawn()?;
-
-        // Check exists
-        if !exists_process.wait()?.success() {
-            if let Err(err) = cflags_process.kill() { error!("{:?}", err) }
-            if let Err(err) = linker_flags_process.kill() { error!("{:?}", err) }
-            return Err(BeaverError::PkgconfigNotFound(name.to_string()));
-        }
-
-        // Collect cflags
-        let cflags_status = cflags_process.wait()?;
-        if !cflags_status.success() {
-            _ = linker_flags_process.kill().map_err(|err| error!("{:?}", err));
-            return Err(BeaverError::NonZeroExitStatus(cflags_status));
-        }
-        let mut cflags_stdout = cflags_process.stdout.take().expect("Stdout should be captured");
-        let mut string = String::new();
-        cflags_stdout.read_to_string(&mut string)?;
-        let Some(cflags) = shlex::split(&string) else {
-            if let Err(err) = linker_flags_process.kill() { error!("{:?}", err) }
-            return Err(BeaverError::PkgconfigMalformed(string));
-        };
-
-        // Collect linker flags
-        let linker_flags_status = linker_flags_process.wait()?;
-        if !linker_flags_status.success() {
-            return Err(BeaverError::NonZeroExitStatus(linker_flags_status));
-        }
-        let mut linker_flags_stdout = linker_flags_process.stdout.take().expect("Stdout should be captured");
-        let mut string = String::new();
-        linker_flags_stdout.read_to_string(&mut string)?;
-        let Some(linker_flags) = shlex::split(&string) else {
-            return Err(BeaverError::PkgconfigMalformed(string));
-        };
-
-        Ok(Dependency::Flags { cflags: Some(cflags), linker_flags: Some(linker_flags), headers: None })
-    }
-
-    pub fn system(name: &str) -> Dependency {
-        Dependency::Flags { cflags: None, linker_flags: Some(vec![format!("-l{}", name)]), headers: None }
-    }
-
-    pub fn framework(name: &str) -> Dependency {
-        Dependency::Flags {
-            cflags: None,
-            linker_flags: Some(vec!["-framework".to_string(), name.to_string()]),
-            headers: None
+            Self::PreferStatic => args.push(OsStr::new("--static")),
+            Self::ExistsCflags => args.push(OsStr::new("--exists-cflags")),
+            Self::KeepSystemLibs => args.push(OsStr::new("--keep-system-libs")),
+            Self::KeepSystemCflags => args.push(OsStr::new("--keep-system-cflags")),
+            Self::Pure => args.push(OsStr::new("--pure")),
+            Self::Shared => args.push(OsStr::new("--shared")),
+            Self::NoProvides => args.push(OsStr::new("--no-provides")),
+            Self::NoUninstalled => args.push(OsStr::new("--no-uninstalled")),
+            // Self::WithPath(p) => args.push(OsString::from(format!("--with-path={}", p))),
+            Self::NoCache => args.push(OsStr::new("--no-cache")),
         }
     }
 
-    pub fn pkgconfig_from_file(file: &Path, prepend_search_path: Option<&Path>) -> crate::Result<Dependency> {
-        let contents = std::fs::read_to_string(file)?;
-        let pkgconf = pkgconfig_parser::PkgConfig::parse(&contents)
-            .map_err(|err| BeaverError::PkgconfigParsingError(file.to_path_buf(), err))?;
-
-        let mut deps = vec![
-            Dependency::Flags {
-                cflags: pkgconf.cflags().as_ref().map(|cflags| shlex::split(cflags.as_ref()).unwrap()),
-                linker_flags: pkgconf.libs().as_ref().map(|lflags| shlex::split(lflags.as_ref()).unwrap()),
-                headers: None,
-            }
-        ];
-
-        if let Some(mut dependencies) = crate::target::pkgconfig_collect_dependencies(&pkgconf, prepend_search_path)? {
-            deps.append(&mut dependencies);
-        }
-
-        Ok(Dependency::Multi(deps))
-    }
-}
-
-// LibraryTarget //
-
-#[derive(Eq, PartialEq, Hash, Clone, Copy, Debug)]
-pub struct TargetRef {
-    pub target: usize,
-    pub project: usize,
-}
-
-#[derive(Debug, Hash, PartialEq, Clone)]
-pub enum LazyRef {
-    Id(usize),
-    Name(String),
-}
-
-#[derive(Debug, Hash, PartialEq, Clone)]
-pub enum LazyLibraryArtifactType {
-    Init(LibraryArtifactType),
-    Default
-}
-
-#[derive(Debug, Hash, PartialEq, Clone)]
-pub struct LazyTargetRef {
-    pub project: LazyRef,
-    pub target: LazyRef
-}
-
-#[derive(Debug, Clone)]
-pub struct LibraryTargetDependency {
-    dependency: OnceLock<(TargetRef, LibraryArtifactType)>,
-    target_ref: Option<LazyTargetRef>,
-    artifact: Option<LazyLibraryArtifactType>,
-}
-
-impl LibraryTargetDependency {
-    pub fn new_init(tref: TargetRef, artifact: LibraryArtifactType) -> Self {
-        LibraryTargetDependency { dependency: OnceLock::new_init((
-            TargetRef {
-                project: tref.project,
-                target: tref.target
-            },
-            artifact
-        )), target_ref: None, artifact: None }
-    }
-
-    pub fn new_lazy(tref: LazyTargetRef, artifact: LazyLibraryArtifactType) -> Self {
-        LibraryTargetDependency {
-            dependency: OnceLock::new(),
-            target_ref: Some(tref),
-            artifact: Some(artifact)
-        }
-    }
-
-    fn get_init(&self, context: &Beaver) -> crate::Result<(TargetRef, LibraryArtifactType)> {
-        let lazy_target_ref = self.target_ref.as_ref().unwrap();
-        let target_ref = match (&lazy_target_ref.project, &lazy_target_ref.target) {
-            (LazyRef::Id(projid), LazyRef::Id(targetid)) => TargetRef {
-                target: *targetid,
-                project: *projid
-            },
-            (LazyRef::Id(projid), LazyRef::Name(target)) => TargetRef {
-                target: context.with_project(*projid, |proj| {
-                    proj.find_target(&target)?
-                        .ok_or_else(|| BeaverError::NoTargetNamed(target.clone(), proj.name().to_string()))
-                })?,
-                project: *projid
-            },
-            (LazyRef::Name(proj), LazyRef::Id(targetid)) => TargetRef {
-                target: *targetid,
-                project: context.find_project(&proj)?.ok_or_else(|| BeaverError::NoProjectNamed(proj.clone()))?
-            },
-            (LazyRef::Name(proj), LazyRef::Name(target)) => context.with_project_named(&proj, |proj| {
-                Ok(TargetRef {
-                    project: proj.id().unwrap(),
-                    target: proj.find_target(&target)?
-                        .ok_or_else(|| BeaverError::NoTargetNamed(target.clone(), proj.name().to_string()))?
-                })
-            })?
-        };
-
-        let lazy_artifact = self.artifact.as_ref().unwrap();
-        let artifact = match lazy_artifact {
-            LazyLibraryArtifactType::Init(lib_art) => lib_art.clone(),
-            LazyLibraryArtifactType::Default => context.with_project_and_library::<LibraryArtifactType, BeaverError>(&target_ref, |_, lib| {
-                    lib.default_library_artifact().or_else(|| lib.library_artifacts().first().cloned())
-                        .ok_or_else(|| BeaverError::NoArtifacts(lib.name().to_string()))
-                        .map(Ok)?
-                })?
-        };
-
-        let dependency = (target_ref, artifact);
-
-        Ok(dependency)
-    }
-
-    pub fn target(&self, context: &Beaver) -> crate::Result<&TargetRef> {
-        return Ok(&self.dependency.get_or_try_init(|| self.get_init(context))?.0);
-    }
-
-    pub fn artifact(&self, context: &Beaver) -> crate::Result<&LibraryArtifactType> {
-        return Ok(&self.dependency.get_or_try_init(|| self.get_init(context))?.1);
-    }
-}
-
-// fns //
-
-impl Dependency {
-    pub(crate) fn ninja_name(&self, context: &Beaver) -> crate::Result<Option<String>> {
-        match self {
-            Dependency::Library(dep) => {
-                return context.with_project_and_target::<Option<String>, BeaverError>(dep.target(context)?, |project, target| {
-                    Ok(Some(format!("{}$:{}$:{}", project.name(), target.name(), dep.artifact(context)?)))
-                });
-            },
-            Dependency::Flags { cflags: _, linker_flags: _, headers: _ } => {
-                return Ok(None);
-            },
-            Dependency::CMakeId(cmake_id) => {
-                return context.with_cmake_project_and_library(&cmake_id, |project, target| {
-                    Ok(target.map(|target| format!("{}$:{}$:{}", project.name(), target.name(), target.artifact)))
-                });
-            },
-            Dependency::Multi(_deps) => {
-                return Ok(None); // TODO
-            },
-            Dependency::File(file) => {
-                file.to_str()
-                    .ok_or(BeaverError::NonUTF8OsStr(file.as_os_str().to_os_string()))
-                    .map(|str| Some(str.to_string()))
-            }
-        }
-    }
-
-    pub(crate) fn ninja_name_not_escaped(&self, context: &Beaver) -> crate::Result<Option<String>> {
-        match self {
-            Dependency::Library(dep) => {
-                return context.with_project_and_target::<Option<String>, BeaverError>(dep.target(context)?, |project, target| {
-                    Ok(Some(format!("{}:{}:{}", project.name(), target.name(), dep.artifact(context)?)))
-                });
-            },
-            Dependency::Flags { cflags: _, linker_flags: _, headers: _ } => {
-                return Ok(None);
-            },
-            Dependency::CMakeId(cmake_id) => {
-                return context.with_cmake_project_and_library(&cmake_id, |project, target| {
-                    Ok(target.map(|target| format!("{}:{}:{}", project.name(), target.name(), target.artifact)))
-                });
-            },
-            Dependency::Multi(_deps) => {
-                return Ok(None); // TODO
-            },
-            Dependency::File(file) => {
-                file.to_str()
-                    .ok_or(BeaverError::NonUTF8OsStr(file.as_os_str().to_os_string()))
-                    .map(|str| Some(str.to_string()))
-            }
-        }
-    }
-
-    pub(crate) fn public_cflags(&self, context: &Beaver, out: &mut Vec<String>, additional_file_dependencies: &mut Vec<PathBuf>) -> crate::Result<()> {
-        match self {
-            Dependency::Library(dep) => {
-                context.with_project_and_target::<(), BeaverError>(dep.target(context)?, |proj, target| {
-                    target.as_library().unwrap().public_cflags(proj.base_dir(), proj.build_dir(), out, additional_file_dependencies)
-                })
-            },
-            Dependency::Flags { cflags, linker_flags: _, headers } => {
-                if let Some(cflags) = cflags {
-                    out.extend_from_slice(cflags.as_slice());
-                }
-                if let Some(headers) = headers {
-                    context.with_current_project::<(), BeaverError>(|proj| {
-                        for header in headers {
-                            out.push(format!("-I{}", proj.base_dir().join(header).to_str()
-                                .ok_or_else(|| BeaverError::NonUTF8OsStr(proj.base_dir().join(header).into_os_string()))?));
-                        }
-                        Ok(())
-                    })?;
-                }
-                Ok(())
-            },
-            Dependency::CMakeId(cmake_id) => {
-                context.with_cmake_project_and_library(&cmake_id, |project, target| {
-                    if let Some(target) = target {
-                        target.public_cflags(project.base_dir(), project.build_dir(), out, additional_file_dependencies)
-                    } else {
-                        debug!("dependency unused: {}", cmake_id);
-                        Ok(())
-                    }
-                })
-            },
-            Dependency::Multi(deps) => {
-                deps.iter().map(|dep| dep.public_cflags(context, out, additional_file_dependencies)).collect()
-            },
-            Dependency::File(_) => Ok(())
-        }
-    }
-
-    pub(crate) fn linker_flags(&self, triple: &Triple, context: &Beaver, out: &mut Vec<String>, additional_files: &mut Vec<PathBuf>) -> crate::Result<()> {
-        match self {
-            Dependency::Library(dep) => {
-                context.with_project_and_target::<(), BeaverError>(dep.target(context)?, |proj, target| {
-                    target.as_library().unwrap().link_against_library(proj.build_dir(), *dep.artifact(context)?, &triple, out, additional_files)
-                    // out.append(&mut target.as_library().unwrap().link_against_library(proj.build_dir(), dep.artifact, &triple)?);
-                })
-            },
-            Dependency::Flags { cflags: _, linker_flags, headers: _ } => {
-                if let Some(linker_flags) = linker_flags {
-                    out.extend_from_slice(linker_flags.as_slice());
-                }
-                // return Ok(linker_flags.clone());
-                Ok(())
-            },
-            Dependency::CMakeId(cmake_id) => {
-                context.with_cmake_project_and_library(&cmake_id, |project, target| {
-                    if let Some(target) = target {
-                        target.link_against_library(project.build_dir(), target.artifact, &triple, out, additional_files)
-                    } else {
-                        warn!("dependency unused: {}", cmake_id);
-                        Ok(())
-                    }
-                })
-            },
-            Dependency::Multi(deps) => {
-                deps.iter().map(|dep| dep.linker_flags(triple, context, out, additional_files)).collect()
-            },
-            Dependency::File(_) => Ok(())
-        }
-    }
-
-    pub(crate) fn min_cstd(&self, context: &Beaver) -> crate::Result<Option<CStd>> {
-        match self {
-            Dependency::Library(lib) => context.with_project_and_library::<_, BeaverError>(lib.target(context)?, |_, lib| {
-                Ok(lib.min_cstd())
-            }),
-            Dependency::CMakeId(cmake_id) => context.with_cmake_project_and_library(cmake_id, |_, lib| {
-                match lib {
-                    Some(lib) => Ok(lib.min_cstd()),
-                    None => Ok(None)
-                }
-            }),
-            _ => Ok(None), // TODO: support in flags()
-        }
-    }
-
-    pub(crate) fn min_cxxstd(&self, context: &Beaver) -> crate::Result<Option<CxxStd>> {
-        match self {
-            Dependency::Library(lib) => context.with_project_and_library::<_, BeaverError>(lib.target(context)?, |_, lib| {
-                Ok(lib.min_cxxstd())
-            }),
-            Dependency::CMakeId(cmake_id) => context.with_cmake_project_and_library(cmake_id, |_, lib| {
-                match lib {
-                    Some(lib) => Ok(lib.min_cxxstd()),
-                    None => Ok(None)
-                }
-            }),
-            _ => Ok(None), // TODO: support in flags()
+    pub fn parse(s: &str) -> crate::Result<Self> {
+        match s {
+            "prefer_static" | "prefer-static" | "static" => Ok(Self::PreferStatic),
+            "exists-cflags" | "exists_cflags" => Ok(Self::ExistsCflags),
+            "keep-system-libs" | "keep_system_libs" => Ok(Self::KeepSystemLibs),
+            "keep-system-cflags" | "keep_system_cflags" => Ok(Self::KeepSystemCflags),
+            "pure" => Ok(Self::Pure),
+            "shared" => Ok(Self::Shared),
+            "no-provides" | "no_provides" => Ok(Self::NoProvides),
+            "no-uninstalled" | "no_uninstalled" => Ok(Self::NoUninstalled),
+            "no-cache" | "no_cache" => Ok(Self::NoCache),
+            _ => Err(BeaverError::InvalidPkgConfigOption(s.to_string()))
         }
     }
 }

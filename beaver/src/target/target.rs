@@ -1,0 +1,228 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use boar::BoasStr;
+use camino::{Utf8Path, Utf8PathBuf};
+use itertools::Itertools;
+use url::Url;
+
+use crate::backend::ninja;
+use crate::sync::OnceTake;
+use crate::target::flag_writer::FlagWriter;
+use crate::target::{Dependency, DependencyResolved, Executable, Library};
+use crate::{Beaver, BeaverError};
+use crate::target::params::{ArtifactType, Language, LibraryArtifactType, Version};
+
+pub type FragmentFn = Box<dyn for<'a> FnOnce(&'a Beaver, &'a Target, &'a Utf8Path) -> crate::Result<ninja::Fragment<'a>> + Send>;
+
+#[derive(Debug)]
+pub struct TargetArtifact {
+    pub(crate) ty: ArtifactType,
+    pub(crate) ninja_name: Arc<String>,
+}
+
+pub struct Target {
+    pub(crate) id: Option<usize>,
+    pub(crate) projid: usize,
+    pub(crate) name: BoasStr<'static>,
+    pub(crate) version: Option<Version>,
+    pub(crate) description: Option<String>,
+    pub(crate) homepage: Option<Url>,
+    pub(crate) license: Option<Vec<String>>,
+    pub(crate) language: Option<Language>,
+    pub(crate) detail: TargetDetail,
+    pub(crate) artifacts: Vec<TargetArtifact>,
+    pub(crate) dependencies: Vec<Dependency>,
+    pub(crate) ninja_fragment: OnceTake<FragmentFn>,
+    pub(crate) ninja_name: String,
+    pub(crate) artifact_dir: Utf8PathBuf,
+    pub(crate) build_dir: Utf8PathBuf,
+}
+
+impl Target {
+    pub fn id(&self) -> usize {
+        self.id.unwrap()
+    }
+
+    pub fn as_lib(&self) -> Result<&Library, BeaverError> {
+        match &self.detail {
+            TargetDetail::Library(lib) => Ok(lib),
+            TargetDetail::Executable(_) => Err(BeaverError::ExpectedLibrary("executable")),
+        }
+    }
+
+    pub fn collect_dependencies<'a>(&'a self, out_deps: &mut HashSet<&'a DependencyResolved>) -> crate::Result<()> {
+        for dependency in &self.dependencies {
+            let dep = dependency.resolved()?;
+            out_deps.insert(dep);
+        }
+        Ok(())
+    }
+
+    pub fn artifacts<'a>(&'a self) -> impl Iterator<Item = ArtifactType> {
+        self.artifacts.iter().map(|a| a.ty)
+        // match &self.detail {
+        //     TargetDetail::Library(lib) => Box::new(lib.artifacts.iter().map(|v| ArtifactType::Library(*v))),
+        //     TargetDetail::Executable(exe) => Box::new(exe.artifacts.iter().map(|v| ArtifactType::Executable(*v))),
+        // }
+    }
+}
+
+// Library methods
+impl Target {
+    /// Flags to links against this library.
+    /// Does not contain the general linker flags or dependencies.
+    pub(crate) fn link_against_flags(&self,
+        artifact: LibraryArtifactType,
+        linker_flags: &mut FlagWriter,
+        // the artifact of the dependant should have these as implicit dependencies
+        add_artifact_implicit_dependencies: &mut Vec<BoasStr<'_>>,
+        add_input_files: &mut Vec<BoasStr<'_>>,
+    ) -> crate::Result<()> {
+        if !self.detail.is_lib() {
+            return Err(BeaverError::NotALibrary { target: self.name.clone(), qualified_name: self.ninja_name.clone() });
+        }
+
+        if self.artifacts.iter().find(|a| a.ty == ArtifactType::Library(artifact)).is_some() {
+            return Err(BeaverError::TargetDoesNotHaveArtifact{
+                got: ArtifactType::Library(artifact),
+                target: self.name.to_string()
+            });
+        }
+
+        let outdir = self.artifact_dir();
+        let outfile = outdir.join(artifact.file_name(&self.name)?);
+
+        use crate::target::params::LibraryArtifactType::*;
+        match artifact {
+            Dynlib => {
+                linker_flags.write_flag(format!("-L{}", outdir));
+                linker_flags.write_flag(format!("-l{}", self.name));
+                add_artifact_implicit_dependencies.push(outfile.into_string().into());
+            },
+            Staticlib => {
+                add_input_files.push(outfile.into_string().into());
+            },
+            Framework => {
+                linker_flags.write_flag(format!("-F{}", outdir));
+                linker_flags.write_flag("-framework");
+                linker_flags.write_flag(&self.name);
+                add_artifact_implicit_dependencies.push(outfile.into_string().into());
+            }
+            _ => todo!()
+        }
+
+        Ok(())
+    }
+
+    /// The directory in which the artifacts are stored
+    pub fn artifact_dir(&self) -> &Utf8Path {
+        // Stored bc reused multiple times
+        &self.artifact_dir
+    }
+
+    // Only used once
+    pub(crate) fn object_dir(&self) -> Utf8PathBuf {
+        self.build_dir.join("objects")
+    }
+
+    pub(crate) fn artifact_ninja_name(&self, artifact: ArtifactType) -> Option<Arc<String>> {
+        self.artifacts.iter()
+            .find(|a| a.ty == artifact)
+            .map(|v| v.ninja_name.clone())
+    }
+
+    pub(crate) fn default_artifact(&self) -> Option<&TargetArtifact> {
+        self.artifacts
+            .iter()
+            .sorted_by_key(|a| a.ty.rank())
+            .find(|a| a.ty.is_executable() || a.ty.is_linkable())
+    }
+}
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.projid == other.projid
+            && self.id != None
+    }
+}
+
+impl Eq for Target {}
+
+impl Hash for Target {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.unwrap().hash(state);
+        self.projid.hash(state);
+    }
+}
+
+#[derive(Debug)]
+pub enum TargetDetail {
+    Library(Library),
+    Executable(Executable),
+}
+
+impl TargetDetail {
+    pub fn is_lib(&self) -> bool {
+        match self {
+            TargetDetail::Library(_) => true,
+            TargetDetail::Executable(_) => false,
+        }
+    }
+
+    pub fn is_exe(&self) -> bool {
+        match self {
+            TargetDetail::Library(_) => false,
+            TargetDetail::Executable(_) => true,
+        }
+    }
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Target")
+            .field("id", &self.id)
+            .field("projid", &self.projid)
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("description", &self.description)
+            .field("homepage", &self.homepage)
+            .field("license", &self.license)
+            .field("language", &self.language)
+            .field("detail", &self.detail)
+            .field("artifacts", &self.artifacts)
+            .field("dependencies", &self.dependencies)
+            .field("ninja_name", &self.ninja_name)
+            .field("artifact_dir", &self.artifact_dir)
+            .field("build_dir", &self.build_dir)
+            .finish()
+    }
+}
+
+#[derive(Debug)]
+pub enum TargetType {
+    Library,
+    Executable
+}
+
+pub(crate) fn check_language(
+    expected: &[Language],
+    got: &Language,
+    target: impl ToString,
+    project: &Cow<'static, str>,
+    target_type: &'static str
+) -> crate::Result<()> {
+    if !expected.contains(got) {
+        Err(BeaverError::InvalidLanguageForTarget {
+            got: *got,
+            target: target.to_string(),
+            project: project.clone(),
+            target_type
+        })
+    } else {
+        Ok(())
+    }
+}

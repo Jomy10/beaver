@@ -12,5 +12,6 @@ pub mod any;
 pub mod str;
 pub mod flags;
 pub mod fs;
+pub mod path;
 moduse!(which);
 moduse!(unsafe_sendable);

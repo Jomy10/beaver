@@ -1,260 +1,146 @@
-use std::backtrace::BacktraceStatus;
-use std::env::JoinPathsError;
-use std::ffi::{CStr, OsString};
+use std::borrow::Cow;
 use std::io;
-use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::string::FromUtf8Error;
-use std::time::{SystemTimeError, TryFromFloatSecsError};
+use std::sync::Arc;
 
-use itertools::Itertools;
+use boar::BoasStr;
 use target_lexicon::OperatingSystem;
-use utils::str::OsStrConversionError;
+use utils::path::BoxIntoUtf8PathError;
 
-use crate::target::c::CLangStd;
-use crate::target::{ArtifactType, ExecutableArtifactType, Language, LibraryArtifactType};
+use crate::target::params::{ArtifactType, Language, LibraryArtifactType};
 
-#[derive(thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum BeaverError {
-    // Set Build Dir //
-    #[error("Can't set the build directory when a project is alreadt defined")]
-    SetBuildDirAfterAddProject,
-    #[error("Beaver was already finalized and cannot be mutated")]
-    AlreadyFinalized,
-    #[error("Invalid status {0}")]
-    InvalidState(u8),
-    #[error("Invalid phase `{0}`")]
-    InvalidPhase(String),
-    #[error("An unrecoverable error occurred earlier and `Beaver` cannot be used further")]
-    UnrecoverableError,
+    #[error("IO Error{}: {}", .1.as_ref().map(|msg| format!(" {msg}")).unwrap_or("".to_string()), .0)]
+    Io(io::Error, Option<Cow<'static, str>>),
 
-    // Project access //
-    #[error("Couldn't lock projects for writing: {0}")]
-    ProjectsWriteError(String),
-    #[error("Couldn't lock projects for reading: {0}")]
-    ProjectsReadError(String),
+    #[error("Process {} exited with non-zero exit code {}{}", .1, .0, match .2 { None => "", Some(err) => ": {err}" })]
+    ProcessNonZeroExitStatus(ExitStatus, Cow<'static, str>, Option<String>),
 
-    // Target Access //
-    #[error("Couldn't lock targets for writing: {0}")]
-    TargetsWriteError(String),
-    #[error("Couldn't lock targets for reading: {0}")]
-    TargetsReadError(String),
-    #[error("Cannot use `{0}` on {1}")]
-    TargetOperationNotSupported(String, String),
-
-    // Run error //
-    #[error("No executable artifact found in target '{0}'")]
-    NoExecutableArtifact(String),
-    #[error("Couldn't construct DYLD_LIBRARY_PATH: {0}")]
-    CouldNotConstructDyldLibPath(JoinPathsError),
-
-    // Target Triple //
-    #[error("Unknown target OS `{0}`")]
-    UnknownTargetOS(OperatingSystem),
-    #[error("Target OS `{0}` doesn't support dynamic libraries")]
-    TargetDoesntSupportDynamicLibraries(OperatingSystem),
-    #[error("Target OS `{0}` doesn't support frameworks")]
-    TargetDoesntSupportFrameworks(OperatingSystem),
-    #[error("Target OS `{0}` doesn't support javascript library")]
-    TargetDoesntSupportJSLib(OperatingSystem),
-
-    // Arguments //
-    #[error("Glob error: {0}")]
-    GlobError(#[from] globtree::ParseError),
-    #[error("Error while walking glob: {0}")]
-    GlobTreeError(std::io::Error),
-
-    // BackendBuilder //
-    #[error("Couldn't lock BackendBuilder: {0}")]
-    BackendLockError(String),
-    #[error("Couldn't write to BackendBuilder buffer: {0}")]
-    BufferWriteError(String),
-    #[error("Error writing build file: {0}")]
-    BuildFileWriteError(io::Error),
-
-    // Symlink //
-    #[error("Couldn't create symlink {1} -> {2}: {0}")]
-    SymlinkCreationError(io::Error, PathBuf, PathBuf),
-    #[error("Couldn't create symlink because a file or directory already exists at the location and it's not a symlink: {0}")]
-    SymlinkCreationExists(PathBuf),
-
-    // Project Validation //
-    #[error("Base path {path} of project {project} doesn't exist")]
-    ProjectPathDoesntExist { project: String, path: PathBuf },
-    #[error("PathDiffFailed")]
-    PathDiffFailed,
-
-    // Dependency Resolution //
-    #[error("No target named {0} in project {1}")]
-    NoTargetNamed(String, String),
-    #[error("No project named {0}")]
-    NoProjectNamed(String),
+    // Acess
     #[error("No project with id {0}")]
     NoProjectWithId(usize),
-    #[error("Library `{0}` not found with pkgconfig")]
-    PkgconfigNotFound(String),
-    #[error("Malformed arguments received from pkgconfig: {0}")]
-    PkgconfigMalformed(String),
-    #[error("Malformed version requirement for pkgconfig dependency. Valid requirements are for example `>=1.3.4`, `=1.3`, `<=5`")]
-    PkgconfigMalformedVersionRequirement(String),
-
-    #[error("Error parsing pkg-config file '{0}': {1}")]
-    PkgconfigParsingError(PathBuf, pkgconfig_parser::Error),
-
-    // Debug fmt //
-    #[error("DebugBufferWriteError: {0}")]
-    DebugBufferWriteError(std::fmt::Error),
-
-    // Cache //
-    // #[error("SQL Error: {0}")]
-    // SQLError(#[from] ormlite::SqlxError),
-    // #[error("ORMLite Error: {0}")]
-    // ORMLiteError(String),
-    #[error("Error opening file to be cached {0}: {1}")]
-    OpeningFileToBeCached(String, io::Error),
-    #[error("System time conversion error")]
-    SystemTimeConversionError,
-    #[error(transparent)]
-    TryFromFloatSecsError(#[from] TryFromFloatSecsError),
-    #[error("Nul terminator in filename or context {0} - {1}")]
-    NulTerminatorInFile(String, String),
-    #[error(transparent)]
-    SledError(#[from] sled::Error),
-    #[error("Unknown file context {0}")]
-    FileContextUnknown(String),
-
-    // Commands //
-    #[error("Command '{0}' exists")]
-    CommandExists(String),
-    #[error("No command exists with the name '{0}'")]
-    NoCommand(String),
-
-    // Targets //
-    #[error("Language '{0:?}' cannot be used for a {1} target")]
-    InvalidLanguage(Language, &'static str),
-    #[error("Language '{0:?}' cannot be used for a {1} artifact")]
-    InvalidLanguageForArtifact(Language, &'static str),
-    #[error("Artifact '{0:?}' cannot be used for a {1} target")]
-    InvalidArtifact(ArtifactType, &'static str),
-    #[error("Target {1} does not have an artifact of type {0:?}")]
-    NoArtifact(ArtifactType, String),
-    #[error("Target {0} has no artifacts")]
-    NoArtifacts(String),
-    /// Custom targets have build commands
-    #[error("Target {0} has no build command")]
-    TargetHasNoBuildCommand(String),
-
-    #[error("Invalid standard {0:?} for {1:?} target")]
-    InvalidStandard(CLangStd, Language),
-
-    // Custom //
-    #[error("Invalid pipe command {:x?}", .0)]
-    InvalidPipeCommand(u8),
-    #[error("Target {0} has no build command")]
-    TargetNoBuildCommand(String),
-
-    // CMake //
-    #[error("CMake failed")]
-    CMakeFailed,
-    // #[error("Failed to get reply from CMake")]
-    // CMakeNoReply,
-    #[error("Failed to read CMake reply: 0")]
-    CMakeReplyError(#[from] cmake_file_api::reply::ReaderError),
-    // #[error("Error deserializing CMake query reply json: {0}")]
-    // CMakeDeserializeError(serde_json::Error),
-    #[error("Missing CMake configuration {0}")]
-    CMakeMissingConfig(&'static str),
-    #[error("Unknown language from CLang: {0}")]
-    CMakeUnknownLanguage(String),
-    #[error("CMake target with id '{0}' not found")]
-    NoCMakeTarget(String),
-
-    // Cargo //
-    #[error("CargoManifestError: {0}")]
-    CargoManifestError(#[from] cargo_manifest::Error),
-
-    // SPM //
-    #[error("SwiftManifestError: {0}")]
-    SwiftManifestError(#[from] spm_manifest::Error),
-    #[error("Not a swift package path: {0}")]
-    NotASwiftPackagePath(PathBuf),
-    #[error("Could not retrieve bin path for project {0}: {1}")]
-    CouldNotRetrieveSwiftBinPath(String, String),
-
-    // Meson //
-    #[error("Meson failed to setup")]
-    MesonFailed,
-    #[error("Parsing meson files failed: {0}")]
-    MesonParse(serde_json::Error),
-
-    #[error("Provided pkgconfig path does not exist {}", .0.display())]
-    InvalidPkgConfigPath(PathBuf),
-
-    // General Errors //
-    #[error("There are no projects defined")]
-    NoProjects,
-    #[error("Project `{0}` is not mutable")]
-    ProjectNotMutable(String),
-    #[error("Project `{0}`'s targets are not mutable")]
-    ProjectNotTargetMutable(String),
-    #[error("Project with name '{0}' already imported")]
-    ProjectAlreadyExists(String, usize),
-    #[error("More than one executable is present in project {project}. Specify the target to run (targets in this project are {})", targets.join(" "))]
-    ManyExecutable {
-        project: String,
-        targets: Vec<String>
+    #[error("No target with id {0} in project {1}")]
+    NoTargetWithId(usize, Cow<'static, str>),
+    #[error("No project named {0}")]
+    NoProjectNamed(String),
+    #[error("No target named {target} in project {project}")]
+    NoTargetNamed {
+        target: String,
+        project: Cow<'static, str>
     },
-    #[error("No executable target found in project {0}")]
-    NoExecutable(String),
-    #[error("OS String is not UTf-8")]
-    NonUTF8OsStr(OsString),
-    #[error(transparent)]
-    FromUTF8Error(#[from] FromUtf8Error),
-    #[error("{0}")]
-    SystemTimeError(#[from] SystemTimeError),
-    #[error(transparent)]
-    OsStringConversionError(#[from] OsStrConversionError),
-    #[error("Error from libc: {}", unsafe { CStr::from_ptr(libc::strerror(*.0)) }.to_str().unwrap())]
-    LibcError(i32),
+    #[error("Cannot convert empty string to target")]
+    EmptyTargetString,
 
-    #[error("Failed to lock: {0}")]
-    LockError(String),
-    #[error("IO Error: {}{}", .0, if .1.status() == BacktraceStatus::Captured { format!("\n{}", .1) } else { String::from("") })]
-    IOError(#[from] std::io::Error, std::backtrace::Backtrace),
-    /// IOError with extra information
-    #[error("IO Error: {} ({}){}", .0, .1, if .2.status() == BacktraceStatus::Captured { format!("\n{}", .2) } else { String::from("") })]
-    ExtendedIOError(std::io::Error, String, std::backtrace::Backtrace),
-    #[error("{0}")]
-    AnyError(String),
-    #[error("A child process exited with a non-zero exit code: {0}")]
-    NonZeroExitStatus(ExitStatus),
-
-    // Command Line //
-    #[error("Invalid {name} `{got}` (valid values are {})", expected_values.iter().map(|v| format!("`{}`", v)).collect::<Vec<String>>().join(", "))]
-    TryFromStringError {
-        name: String,
-        got: String,
-        expected_values: Vec<String>,
+    // Target checks
+    #[error("Target {target} ({qualified_name}) is not a library and cannot be linked against")]
+    NotALibrary {
+        target: BoasStr<'static>,
+        qualified_name: String
     },
-    #[error("Invalid library artifact type `{0}`. Valid artifacts are {valid}", valid = ExecutableArtifactType::valid_identifiers().iter().map(|ident| format!("`{ident}`")).join(", "))]
+    #[error("Invalid language {got:?} for {target_type} target {target} in project {project}")]
+    InvalidLanguageForTarget {
+        got: Language,
+        target: String,
+        project: Cow<'static, str>,
+        target_type: &'static str
+    },
+    #[error("Target {target} does not have an artifact {got}")]
+    TargetDoesNotHaveArtifact {
+        got: ArtifactType,
+        target: String,
+    },
+    #[error("Cannot create artifact {0} for target of language {1:?}")]
+    InvalidArtifactForLanguage(ArtifactType, Language),
+
+    // Artifact
+    #[error("Invalid library artifact type {0}")]
     InvalidLibraryArtifactType(String),
-    #[error("Invalid executable artifact type `{0}`. Valid artifacts are {valid}", valid = LibraryArtifactType::valid_identifiers().iter().map(|ident| format!("`{ident}`")).join(", "))]
+    #[error("Invalid executable artifact type {0}")]
     InvalidExecutableArtifactType(String),
-    #[error("Invalid artifact type `{0}`. Valid artifacts are {valid}", valid = ArtifactType::valid_identifiers().iter().map(|ident| format!("`{ident}`")).join(", "))]
+    #[error("Invalid artifact type {0}")]
     InvalidArtifactType(String),
+
+    // Language
+    #[error("Invalid language {0}")]
+    InvalidLanguage(String),
+
+    // Version
+    #[error(transparent)]
+    InvalidSemver(#[from] semver::Error),
+
+    // Dependency
+    #[error("Exepcted a library; cannot link against {0}")]
+    ExpectedLibrary(&'static str),
+    #[error("{0} is not a valid dependency format")]
+    MangledDependencyString(String),
+    #[error("Dependency already resolved")]
+    DependencyAlreadyResolved,
+    #[error("Cannot convert empty string to dependency")]
+    EmptyDependencyString,
+    #[error("Cannot set artifact for dependency {0}, because it already has an artifact set ({1})")]
+    DependencyAlreadyHasArtifact(String, LibraryArtifactType),
+    #[error("Cannot set artifact for dependency of type {0}")]
+    DependencyArtifactCannotBeSet(&'static str),
+    #[error("Pkg-config dependencies do not support artifact {0}")]
+    PkgConfigArtifactNotSupported(LibraryArtifactType),
+    #[error("Could not find {0} with pkg-config")]
+    PkgConfigNotFound(String),
+    #[error("Pkg-config failed for {0}")]
+    PkgConfigFailed(String),
+    #[error("Invalid pkg-config option {0}")]
+    InvalidPkgConfigOption(String),
+    #[error("Pkg-config returned malformed arguments: {0}")]
+    PkgConfigMalformed(String),
+    #[error("Target {0} has no artifacts that can be linked against")]
+    NoArtifactsInTarget(String),
+
+    // Path
+    #[error("{0}")]
+    NonUTF8Path(BoxIntoUtf8PathError),
+
+    // Triple
+    #[error("Unknon target os {0}")]
+    UnknownTargetOS(OperatingSystem),
+    #[error("Target OS ({0}) doesn't support dynamic libraries")]
+    TargetOSDoesntSupportDynamicLibraries(OperatingSystem),
+
+    // OptimizationMode
+    #[error("Invalid optimization mode {0}")]
+    InvalidOptimizationMode(String),
+
+    // Phase
+    #[error("Invalid phase {0}")]
+    InvalidPhase(String),
+
+    // Glob
+    #[error("Error parsing globs: {0}")]
+    GlobTreeParseError(#[from] globtree::ParseError),
+
+    // Cache
+    #[error("Couldn't serialize/deserialize cache: {0}")]
+    CacheSerdeError(#[from] postcard::Error),
+
+    // Cache -> probe
+    #[error("Couldn't detect C++ stdlib: {0}")]
+    CouldntDetectCxxStdLib(Cow<'static, str>),
+    #[error("Couldn't detect cc version: {0}")]
+    CouldntDetectCCVersion(Cow<'static, str>),
+
+    #[error(transparent)]
+    Arc(#[from] Arc<BeaverError>),
+}
+
+impl BeaverError {
+    pub fn io(err: io::Error, ctx: impl Into<Cow<'static, str>>) -> Self {
+        BeaverError::Io(err, Some(ctx.into()))
+    }
+}
+
+impl From<BoxIntoUtf8PathError> for BeaverError {
+    fn from(value: BoxIntoUtf8PathError) -> Self {
+        BeaverError::NonUTF8Path(value)
+    }
 }
 
 pub type Result<Success> = std::result::Result<Success, BeaverError>;
-
-impl BeaverError {
-    pub fn io(err: std::io::Error, message: impl Into<String>) -> Self {
-        Self::ExtendedIOError(err, message.into(), std::backtrace::Backtrace::capture())
-    }
-}
-
-impl std::fmt::Debug for BeaverError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Automatically get propper error messages from main function returning a result
-        std::fmt::Display::fmt(self, f)
-    }
-}

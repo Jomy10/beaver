@@ -25,7 +25,10 @@ pub fn dynlib_linker_flags_for_os(os: &OperatingSystem) -> crate::Result<&[&str]
         Redox |
         Solaris |
         SolidAsp3 |
-        VxWorks	// .so or .out dependening on configuration
+        VxWorks | // .so or .out dependening on configuration
+        Cygwin |
+        Hyperlight |
+        Zos
             => Ok(&["-shared"]),
 
         Darwin(_) |
@@ -42,7 +45,7 @@ pub fn dynlib_linker_flags_for_os(os: &OperatingSystem) -> crate::Result<&[&str]
         WasiP1 |
         WasiP2 => Ok(&[]),
 
-        Hermit | Uefi => Err(BeaverError::TargetDoesntSupportDynamicLibraries(os.clone())),
+        Hermit | Uefi => Err(BeaverError::TargetOSDoesntSupportDynamicLibraries(os.clone())),
 
         // UEFI	.efi (executables, dynamic linking uncommon)
         Windows => todo!("dynamic libraries in windows are currently unsupported"),

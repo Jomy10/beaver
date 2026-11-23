@@ -1,274 +1,199 @@
-use std::collections::HashSet;
-use std::path::Path;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::{fs, io};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::sync::nonpoison::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
 
+use camino::{Utf8Path, Utf8PathBuf};
 use log::*;
-use uuid::Uuid;
-use zerocopy::IntoBytes;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::BeaverError;
-use super::data::*;
 
+const MAGIC: &[u8; 4] = b"BVRC";
+const VERSION: u32 = 1;
+
+/// The cache stores variables that are computed once and then stored or are
+/// re-used across beaver invocations.
+///
+/// The cache file is considered to be alloed to be deleted without consequences
+/// when an error occurrs during read, the file is simply discarded and calculations
+/// will run again.
 #[derive(Debug)]
 pub struct Cache {
-    db: sled::Db,
-    /// One file per actual file
-    files: sled::Tree,
-    /// Files occur multiple times, at most once per context
-    concrete_files: sled::Tree,
-    file_update_list: Mutex<HashSet<String>>,
-    /// Custom key value store
-    variables: sled::Tree,
+    path: PathBuf,
+    data: RwLock<CacheData>,
+    /// maps compiler path -> compiler hash + compiler fingerprint
+    fingerprints: RwLock<HashMap<Utf8PathBuf, (blake3::Hash, Fingerprint)>>,
+    /// Exists to prevent concurrent callers from doing the same calculation twice
+    /// key: compiler, probe_key
+    new_compiler_probes: Mutex<HashMap<(blake3::Hash, blake3::Hash), Arc<OnceLock<()>>>>,
+    dirty: AtomicBool
+}
+
+#[derive(Serialize, Deserialize, Default, Debug)]
+struct CacheData {
+    compilers: HashMap<blake3::Hash, CompilerEntry>
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct CompilerEntry {
+    probes: HashMap<blake3::Hash, Vec<u8>>,
+    fingerprint: Fingerprint
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+struct Fingerprint {
+    size: u64,
+    mtime_ns: u128
 }
 
 impl Cache {
-    pub fn new(file: &Path) -> crate::Result<Self> {
-        trace!("Opening or creating cache at {:?}", file);
-        let db = sled::open(file)
-            .map_err(|err| match err {
-                sled::Error::Io(error) => BeaverError::io(error, format!("while opening {:?}", file)),
-                err => BeaverError::SledError(err)
-            })?;
-        let files = db.open_tree(b"files")?;
-        let concrete_files = db.open_tree(b"concrete_files")?;
-        let variables = db.open_tree(b"variables")?;
+    pub fn load(path: PathBuf) -> Self {
+        let data = fs::read(&path)
+            .ok()
+            .and_then(|b| {
+                let rest = b
+                    .strip_prefix(&MAGIC[..])?
+                    .strip_prefix(&VERSION.to_le_bytes()[..])?;
+                postcard::from_bytes::<CacheData>(rest).ok()
+            }).unwrap_or_default();
 
-        Ok(Self {
-            db: db,
-            files,
-            concrete_files,
-            file_update_list: Mutex::new(HashSet::new()),
-            variables
-        })
-    }
-
-    fn get_file<'a>(&self, filename: &'a str) -> crate::Result<Option<File<'a>>> {
-        let file_bytes = self.files.get(filename)?;
-        if let Some(bytes) = file_bytes {
-            File::from_bytes(bytes, filename).map(|f| Some(f))
-        } else {
-            Ok(None)
+        Self {
+            path,
+            data: RwLock::new(data),
+            fingerprints: RwLock::new(HashMap::new()),
+            new_compiler_probes: Mutex::new(HashMap::new()),
+            dirty: false.into()
         }
     }
 
-    /// Returns the check id
-    fn update_file(&self, filename: &str) -> crate::Result<Uuid> { // TODO -> Cow
-        let mut update_list = self.file_update_list.lock().map_err(|err| BeaverError::LockError(err.to_string()))?;
-        if update_list.contains(filename) {
-            return self.get_file(filename).map(|file| file.expect("cannot be None").check_id);
+    pub fn get_or_probe<T, F>(
+        &self,
+        compiler: &Utf8Path,
+        name: &str,
+        probe: F,
+        msg: Option<&str>
+    ) -> crate::Result<T>
+        where
+            T: Serialize + DeserializeOwned,
+            F: FnOnce() -> crate::Result<T>,
+    {
+        let (compiler_key, fingerprint) = self.fingerprint(compiler)
+            .map_err(|err| BeaverError::io(err, "fingerprinting compiler path"))?;
+        let probe_key = blake3::hash(name.as_bytes());
+
+        // 1. Check cache hit
+        {
+            let data = self.data.read();
+            match data.compilers.get(&compiler_key) {
+                Some(e) if e.fingerprint == fingerprint => {
+                    if let Some(bytes) = e.probes.get(&probe_key) {
+                        if let Ok(t) = postcard::from_bytes(bytes) {
+                            return Ok(t);
+                        }
+                    }
+                },
+                _ => {}
+            }
         }
 
-        let check_id = if let Some(mut file) = self.get_file(filename)? {
-            if file.changed()? {
-                self.files.insert(filename, file.to_bytes()?)?;
+        // 2. Cache miss
+
+        // This code will ensure that the probe is only ran once, even when
+        // this `get_or_probe` is called concurrently by multiple sources.
+        // The gat is an Arc, which means the `new_compiler_probes` is
+        // released immediately
+        let gate = self.new_compiler_probes.lock()
+            .entry((compiler_key, probe_key))
+            .or_default()
+            .clone();
+
+        let mut result: Option<T> = None;
+        // When multiple callers call this function with the same arguments,
+        // they are stopped here until the first one finishes initializing
+        gate.get_or_try_init(|| {
+            match msg {
+                Some(msg) => info!("{}", msg),
+                None => info!("Probing {} for {}", compiler.file_name().unwrap_or(compiler.as_str()), name),
             }
-            file.check_id
-        } else {
-            let file = File::new(filename)?;
-            self.files.insert(filename, file.to_bytes()?)?;
-            file.check_id
-        };
+            // get and store
+            let t = probe()?;
+            let bytes = postcard::to_allocvec(&t)?;
+            let mut data = self.data.write();
+            let entry = data
+                .compilers
+                .entry(compiler_key)
+                .or_insert_with(|| CompilerEntry { probes: HashMap::new(), fingerprint });
 
-        update_list.insert(filename.to_string());
+            // Check if compiler exe changed. If so, reset
+            if entry.fingerprint != fingerprint {
+                *entry = CompilerEntry { probes: HashMap::new(), fingerprint }
+            }
 
-        Ok(check_id)
+            entry.probes.insert(probe_key, bytes);
+            self.dirty.store(true, Ordering::Release);
+            result = Some(t);
+            Ok::<(), BeaverError>(())
+        })?;
+
+        match result {
+            Some(t) => Ok(t),
+            None => {
+                let data = self.data.read();
+                let compiler_entry = data.compilers.get(&compiler_key).unwrap();
+                let probe_data = compiler_entry.probes.get(&probe_key).unwrap();
+                let probe = postcard::from_bytes(probe_data);
+                probe.map_err(BeaverError::from)
+            }
+        }
     }
 
-    /// Returns true if any file changed inside of this context
-    pub fn files_changed_in_context(&self, context: &str) -> crate::Result<bool> {
-        trace!("Checking file context {}", context);
-
-        let mut context_prefix = context.len().as_bytes().to_vec();
-        context_prefix.extend(context.as_bytes());
-
-        let mut concrete_file_batch = sled::Batch::default();
-        let mut any_changed = false;
-
-        for file in self.concrete_files.scan_prefix(context_prefix) {
-            let (keyd, datad) = file?;
-            let key = ConcreteFileKey::from_bytes(&keyd);
-            let ccheck_id = ConcreteFileData::check_id_from_bytes(&datad);
-
-            let check_id = self.update_file(key.filename)?;
-            if *ccheck_id != check_id {
-                concrete_file_batch.insert(keyd, ConcreteFileData { check_id }.as_bytes());
-                any_changed = true;
-            }
+    /// Cache should be invalidated when the compiler changes (upgraded, replaced, etc).
+    /// The fingerprint is used for this purpose.
+    fn fingerprint(&self, compiler: &Utf8Path) -> io::Result<(blake3::Hash, Fingerprint)> {
+        if let Some(v) = self.fingerprints.read().get(compiler) {
+            return Ok(*v);
         }
 
-        self.concrete_files.apply_batch(concrete_file_batch)?;
+        let meta = fs::metadata(compiler)?;
+        let mtime_ns = meta.modified()?
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
 
-        Ok(any_changed)
+        let v = (
+            blake3::hash(compiler.as_str().as_bytes()),
+            Fingerprint { size: meta.len(), mtime_ns }
+        );
+        self.fingerprints.write().insert(compiler.to_path_buf(), v);
+        Ok(v)
     }
 
-    /// Same as `files_changed_in_context`, but also checks if files have been
-    /// added or removed, and updates the files
-    pub fn files_changed_in_context2<'a, T: AsRef<Path>>(&self, context: &str, mut files: Vec<T>) -> crate::Result<bool> {
-        trace!("Checking file context {}", context);
-
-        let mut context_prefix = context.len().as_bytes().to_vec();
-        context_prefix.extend(context.as_bytes());
-
-        let mut concrete_file_batch = sled::Batch::default();
-        let mut any_changed = false;
-
-        for file in self.concrete_files.scan_prefix(context_prefix) {
-            let (keyd, datad) = file?;
-            let key = ConcreteFileKey::from_bytes(&keyd);
-            let ccheck_id = ConcreteFileData::check_id_from_bytes(&datad);
-
-            let Some(matching_index) = files.iter().enumerate().position(|(_, f)| f.as_ref().to_string_lossy() == key.filename) else {
-                // file was removed (so remove it in cache)
-                concrete_file_batch.remove(keyd);
-                any_changed = true;
-                continue;
-            };
-
-            let check_id = self.update_file(key.filename)?;
-            if *ccheck_id != check_id {
-                concrete_file_batch.insert(keyd, ConcreteFileData { check_id }.as_bytes());
-                any_changed = true;
-            }
-
-            files.swap_remove(matching_index);
+    /// Save the cache to disk
+    pub fn save(&self) -> crate::Result<()> {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
         }
 
-        for remaining_file in files {
-            let file = remaining_file.as_ref()
-                .to_str()
-                .ok_or(BeaverError::NonUTF8OsStr(remaining_file.as_ref().as_os_str().to_os_string()))?;
-            let key = ConcreteFileKey {
-                context,
-                filename: file,
-            };
-            let check_id = self.update_file(file)?;
-            let data = ConcreteFileData { check_id };
-            concrete_file_batch.insert(key.to_bytes(), data.as_bytes());
-            any_changed = true;
+        let mut head = MAGIC.to_vec();
+        head.extend_from_slice(&VERSION.to_le_bytes());
+        let bytes = postcard::to_extend(&*self.data.read(), head)?;
+
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)
+                .map_err(|err| BeaverError::io(err, "creating cache parent directory"))?;
         }
 
-        self.concrete_files.apply_batch(concrete_file_batch)?;
-
-        Ok(any_changed)
-    }
-
-    pub fn files_present_in_context<'a>(&self, context: &str, files: impl Iterator<Item = &'a Path>) -> crate::Result<bool> {
-        let concrete_files = files
-            .map(|file| file
-                .to_str()
-                .ok_or(BeaverError::NonUTF8OsStr(file.as_os_str().to_os_string())
-            )
-            ).map(|res| res.map(|file| ConcreteFileKey {
-                context,
-                filename: file
-            }));
-
-        for file in concrete_files {
-            let file = file?;
-
-            trace!("Checking file '{}' has been cached in context '{}'", file.filename, file.context);
-            let filekeyb = file.to_bytes();
-            if self.concrete_files.get(filekeyb)?.is_none() {
-                trace!("Not present!");
-                return Ok(false);
-            }
-        }
-
-        return Ok(true);
-    }
-
-    /// set all files in a context, removing any old files
-    pub fn set_all_files<'a>(&self, files: impl Iterator<Item = &'a Path>, context: &str) -> crate::Result<()> {
-        trace!("Adding file context {}", context);
-
-        let mut context_prefix = context.len().as_bytes().to_vec();
-        context_prefix.extend(context.as_bytes());
-
-        let mut new_files = files.map(|path| {
-            if let Some(str) = path.to_str() {
-                Ok(str)
-            } else {
-                Err(BeaverError::NonUTF8OsStr(path.as_os_str().to_os_string()))
-            }
-        }).collect::<crate::Result<Vec<&str>>>()?;
-
-        let mut concrete_file_batch = sled::Batch::default();
-
-        // Check files already in context
-        // sled can be parallelized
-        for file in self.concrete_files.scan_prefix(context_prefix) {
-            let (keyd, datad) = file?;
-            let key = ConcreteFileKey::from_bytes(&keyd);
-            let ccheck_id = ConcreteFileData::check_id_from_bytes(&datad);
-
-            let check_id = self.update_file(key.filename)?;
-            if let Some(idx) = new_files.iter().position(|file| *file == key.filename) {
-                new_files.swap_remove(idx);
-                if *ccheck_id != check_id {
-                    concrete_file_batch.insert(keyd, ConcreteFileData { check_id }.as_bytes());
-                }
-            } else {
-                concrete_file_batch.remove(keyd);
-            }
-        }
-
-        for file in new_files {
-            let key = ConcreteFileKey {
-                context,
-                filename: file,
-            };
-            let check_id = self.update_file(file)?;
-            let data = ConcreteFileData { check_id };
-            concrete_file_batch.insert(key.to_bytes(), data.as_bytes());
-        }
-
-        self.concrete_files.apply_batch(concrete_file_batch)?;
+        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
+        fs::write(&tmp, bytes)
+            .map_err(|err| BeaverError::io(err, "writing cache file"))?;
+        fs::rename(tmp, &self.path)
+            .map_err(|err| BeaverError::io(err, "writing cache file"))?;
 
         Ok(())
-    }
-
-    pub fn remove_context(&self, context: &str) -> crate::Result<()> {
-        let mut context_prefix = context.len().as_bytes().to_vec();
-        context_prefix.extend(context.as_bytes());
-
-        let mut remove_batch = sled::Batch::default();
-
-        for file in self.concrete_files.scan_prefix(context_prefix) {
-            let (key, _) = file?;
-            remove_batch.remove(key);
-        }
-
-        self.concrete_files.apply_batch(remove_batch)?;
-
-        Ok(())
-    }
-
-    pub fn store(&self, var_name: &str, val: &str) -> crate::Result<()> {
-        self.variables.insert(var_name, val)?;
-        Ok(())
-    }
-
-    pub fn get(&self, var_name: &str) -> crate::Result<Option<String>> {
-        self.variables.get(var_name)?
-            .map(|v| String::from_utf8(v.as_bytes().to_vec()))
-            .map_or(Ok(None), |v| v.map(Some))
-            .map_err(|err| err.into())
-    }
-
-    /// Remove all data from the database
-    pub fn reset(&self) -> Result<(), BeaverError> {
-        self.concrete_files.clear()?;
-        self.files.clear()?;
-        let mut guard = self.file_update_list.lock().map_err(|err| BeaverError::LockError(err.to_string()))?;
-        guard.clear();
-        self.db.clear()?;
-        self.variables.clear()?;
-        return Ok(());
-    }
-}
-
-impl Drop for Cache {
-    fn drop(&mut self) {
-        self.db.flush().unwrap();
     }
 }

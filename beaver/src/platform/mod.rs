@@ -1,4 +1,4 @@
-use crate::moduse;
+use utils::moduse;
 
-moduse!(os_extensions);
+moduse!(os_extension);
 moduse!(flags);

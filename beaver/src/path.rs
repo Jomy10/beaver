@@ -1,14 +1,3 @@
-use std::path::Path;
-
-use crate::BeaverError;
-
-pub fn path_to_str<'a>(path: &'a Path) -> crate::Result<&'a str> {
-    let Some(str) = path.to_str() else {
-        return Err(BeaverError::NonUTF8OsStr(path.as_os_str().to_os_string()));
-    };
-    return Ok(str);
-}
-
 /// Encode a path as string into a single path component, without % path separators
 #[cfg(not(windows))]
 pub fn encode_path(s: &str) -> String {

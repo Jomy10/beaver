@@ -1,4 +1,3 @@
-use crate::moduse;
+use utils::moduse;
 
-pub(crate) mod traits;
-moduse!(projects);
+moduse!(project);

@@ -3,6 +3,9 @@ name = "utils"
 edition.workspace = true
 authors.workspace = true
 
+[dependencies]
+camino = { workspace = true }
+
 [features]
 # Enable junctions instead of symlinks on windows (requires nightly)
 junctions = []

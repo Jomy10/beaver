@@ -1,0 +1,92 @@
+use crate::tools;
+use crate::lazy::ConstLazy;
+use crate::backend::ninja::Rule;
+
+pub static CC: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "cc".into(),
+        command: format!("{} $cflags -MD -MF $out.d -c $in -o $out", tools::CC.get().invoke_str()).into(),
+        description: Some("cc $in > $out".into()),
+        deps: Some("gcc".into()),
+        depfile: Some("$out.d".into()),
+        pool: None
+    }
+});
+
+pub static CXX: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "cxx".into(),
+        command: format!("{} $cflags -MD -MF $out.d -c $in -o $out", tools::CXX.get().invoke_str()).into(),
+        description: Some("cc $in > $out".into()),
+        deps: Some("gcc".into()),
+        depfile: Some("$out.d".into()),
+        pool: None
+    }
+});
+
+pub static OBJC: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "objc".into(),
+        command: format!("{} -x objective-c $cflags -MD -MF $out.d -c $in -o $out", tools::CC.get().invoke_str()).into(),
+        description: Some("objc $in > $out".into()),
+        deps: Some("gcc".into()),
+        depfile: Some("$out.d".into()),
+        pool: None
+    }
+});
+
+pub static OBJCXX: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "objcxx".into(),
+        command: format!("{} -x objective-cxx $cflags -MD -MF $out.d -c $in -o $out", tools::CXX.get().invoke_str()).into(),
+        description: Some("objcxx $in > $out".into()),
+        deps: Some("gcc".into()),
+        depfile: Some("$out.d".into()),
+        pool: None
+    }
+});
+
+pub static LINK: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "link".into(),
+        command: format!("{} $linkerFlags $in -o $out", tools::LINKER.get().invoke_str()).into(),
+        description: Some("linking $out".into()),
+        ..Default::default()
+    }
+});
+
+pub static LINKXX: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "linkxx".into(),
+        command: format!("{} $linkerFlags $in -o $out", tools::LINKERXX.get().invoke_str()).into(),
+        description: Some("linking $out".into()),
+        ..Default::default()
+    }
+});
+
+pub static JSLIB_C: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "jslib_c".into(),
+        command: format!("{} $linkerFlags $in -o $out", tools::CC.get().invoke_str()).into(),
+        description: Some("creating $out".into()),
+        ..Default::default()
+    }
+});
+
+pub static JSLIB_CXX: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "jslib_cxx".into(),
+        command: format!("{} $linkerFlags $in -o $out", tools::CXX.get().invoke_str()).into(),
+        description: Some("creating $out".into()),
+        ..Default::default()
+    }
+});
+
+pub static AR: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "ar".into(),
+        command: format!("{} -rc $out $in", tools::AR.get().invoke_str()).into(),
+        description: Some("creating $out".into()),
+        ..Default::default()
+    }
+});

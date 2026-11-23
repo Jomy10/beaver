@@ -1,11 +1,10 @@
-use crate::moduse;
+use utils::moduse;
 
-pub mod traits;
-pub mod parameters;
-moduse!(version);
-pub mod language;
-pub use language::Language;
-moduse!(artifact);
+moduse!(target);
+moduse!(library);
+moduse!(executable);
 moduse!(dependency);
-moduse!(targets);
-moduse!(pkgconfig_util);
+
+pub mod params;
+pub mod kinds;
+pub(crate) mod flag_writer;
