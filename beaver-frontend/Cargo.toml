@@ -1,0 +1,14 @@
+[package]
+name = "beaver-frontend"
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+target-lexicon = { workspace = true }
+log = { workspace = true }
+camino = { workspace = true }
+thiserror = { workspace = true }
+
+beaver = { path = "../beaver" }
+beaver-ruby = { path = "../beaver-ruby" }
+utils = { path = "../utils" }
