@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::IsTerminal;
 use std::sync::Arc;
@@ -6,6 +7,7 @@ use std::sync::nonpoison::{RwLock, RwLockReadGuard};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use camino::{Utf8Path, Utf8PathBuf};
+use itertools::Itertools;
 use target_lexicon::Triple;
 use log::*;
 use utils::path::IntoUtf8PathBuf;
@@ -15,6 +17,7 @@ use crate::cache::{Cache, Check};
 use crate::optimization_mode::OptimizationMode;
 use crate::project::Project;
 use crate::target::Target;
+use crate::target::params::{ArtifactType, ExecutableArtifactType};
 use crate::tools::set_target_triple;
 
 #[derive(Debug)]
@@ -25,8 +28,6 @@ pub struct Beaver {
     check: Check,
     color_enabled: bool,
     base_dir: Utf8PathBuf,
-    /// base_dir/build
-    base_build_dir: Utf8PathBuf,
     /// base_dir/build/platform/etc
     build_dir: Utf8PathBuf,
     optimization_mode: OptimizationMode,
@@ -40,7 +41,7 @@ impl Beaver {
     // later
     pub fn new(
         base_dir: impl IntoUtf8PathBuf,
-        build_dir: impl IntoUtf8PathBuf,
+        build_dir: impl AsRef<Utf8Path>,
         color_enabled: Option<bool>,
         target_triple: Triple,
         opt: OptimizationMode,
@@ -48,7 +49,7 @@ impl Beaver {
         verbose: bool
     ) -> crate::Result<Arc<Self>> {
         trace!("Initializing beaver...");
-        let build_dir = build_dir.into_utf8_path_buf()?;
+        let build_dir = build_dir.as_ref();
         let objects_build_dir = build_dir
             .join(opt.lowercase_name())
             .join(target_triple.to_string());
@@ -74,7 +75,6 @@ impl Beaver {
             check: Check::new(cache),
             color_enabled: color_enabled.unwrap_or_else(|| std::io::stdout().is_terminal()),
             base_dir: base_dir,
-            base_build_dir: build_dir,
             build_dir: objects_build_dir,
             optimization_mode: opt,
             debug,
@@ -86,7 +86,7 @@ impl Beaver {
         self.optimization_mode
     }
 
-    pub(crate) fn check(&self) -> &Check {
+    pub fn check(&self) -> &Check {
         &self.check
     }
 
@@ -167,6 +167,28 @@ impl Beaver {
     /// changes should occur.
     pub fn finalize(&self) -> crate::Result<()> {
         self.write_ninja_file()
+    }
+
+    /// Run a target (if it is executable)
+    pub fn run<AS: AsRef<OsStr>>(&self, target: Arc<Target>, args: impl Iterator<Item = AS>) -> crate::Result<()> {
+        self.build(&[target.clone()])?;
+
+        if !target.artifacts().contains(&ArtifactType::Executable(ExecutableArtifactType::Executable)) {
+            return Err(BeaverError::TargetNotExecutable(target.name().to_string()))
+        }
+
+        let exe = target.artifact_dir().join(ExecutableArtifactType::Executable.file_name(target.name())?);
+        let mut proc = std::process::Command::new(&exe)
+            .args(args)
+            .spawn()
+            .map_err(|err| BeaverError::io(err, "while starting target executable"))?;
+
+        let stat = proc.wait().map_err(|err| BeaverError::io(err, "while running target"))?;
+        if !stat.success() {
+            return Err(BeaverError::ProcessNonZeroExitStatus(stat, Cow::Owned(exe.into_string()), None))
+        }
+
+        Ok(())
     }
 
     /// Should be called to stop beaver after everything has ran.

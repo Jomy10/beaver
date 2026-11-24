@@ -12,12 +12,12 @@ use crate::target::flag_writer::FlagWriter;
 /// Check performs common checks. It can be seen as Beaver's equivalent of
 /// ./configure
 #[derive(Debug)]
-pub(crate) struct Check {
+pub struct Check {
     cache: Arc<Cache>
 }
 
 impl Check {
-    pub fn new(cache: Arc<Cache>) -> Check {
+    pub(crate) fn new(cache: Arc<Cache>) -> Check {
         Check { cache }
     }
 
@@ -138,6 +138,14 @@ impl CxxStdLib {
             CxxStdLib::LibCxx => &["-lc++"],
             CxxStdLib::LibStdCxx => &["-lstdc++"],
             CxxStdLib::Msvc => &[]
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CxxStdLib::LibCxx => "libc++",
+            CxxStdLib::LibStdCxx => "libstdc++",
+            CxxStdLib::Msvc => "msvc",
         }
     }
 }

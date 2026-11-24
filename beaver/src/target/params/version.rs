@@ -3,7 +3,8 @@ use std::borrow::Cow;
 #[derive(Debug, Clone)]
 pub enum Version {
     Any(String),
-    Semver(semver::Version)
+    Semver(semver::Version),
+    Integer(i32)
 }
 
 impl Version {

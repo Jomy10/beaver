@@ -26,7 +26,7 @@ fn ninja_write() -> Result<(), Box<dyn Error>> {
 
     let ctx = Beaver::new(
         base_dir,
-        build_dir.as_path(),
+        build_dir.as_path().to_str().unwrap(),
         None,
         Triple::host(),
         OptimizationMode::Debug,

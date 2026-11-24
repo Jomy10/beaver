@@ -1,11 +1,11 @@
-#![feature(iter_intersperse, once_cell_try, error_generic_member_access, env_split_paths_ref, hasher_prefixfree_extras, once_lock_new_init, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock)]
+#![feature(once_cell_try, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock)]
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 use utils::moduse;
 
 pub(crate) mod backend;
 pub(crate) mod platform;
-pub(crate) mod cache;
+pub mod cache;
 pub(crate) mod triple;
 pub(crate) mod path;
 // pub(crate) mod _clean_list;

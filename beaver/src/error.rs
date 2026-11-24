@@ -61,6 +61,9 @@ pub enum BeaverError {
     #[error("Invalid artifact type {0}")]
     InvalidArtifactType(String),
 
+    #[error("Target {0} is not executable")]
+    TargetNotExecutable(String),
+
     // Language
     #[error("Invalid language {0}")]
     InvalidLanguage(String),

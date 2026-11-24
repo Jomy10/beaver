@@ -11,6 +11,7 @@ mod command;
 mod target_triple;
 mod cache;
 mod compiler_constants;
+mod check;
 
 pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     project_accessor::register(ruby)?;
@@ -24,6 +25,7 @@ pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     target_triple::register(ruby)?;
     cache::register(ruby)?;
     compiler_constants::register(ruby)?;
+    check::register(ruby)?;
 
     Ok(())
 }

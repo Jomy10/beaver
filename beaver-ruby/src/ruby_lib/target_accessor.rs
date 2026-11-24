@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use beaver::BeaverError;
 use beaver::target::params::{ArtifactType, LibraryArtifactType, TArtifactType};
@@ -6,10 +8,11 @@ use beaver::target::{DependencyData, Target};
 use camino::Utf8PathBuf;
 use magnus::Module;
 
+use crate::ext::StringOrSymbol;
 use crate::ruby_lib::dependency::DependencyAccessor;
 use crate::{BeaverRubyError, ext, get_ctx};
 
-/// Split on the value where `predicate` is false
+// /// Split on the value where `predicate` is false
 // fn split_iter<Iter: Iterator>(iter: Iter, predicate: impl Fn(&Iter::Item) -> bool) -> (std::vec::IntoIter<Iter::Item>, std::iter::Peekable<Iter>) {
 //     let mut first_part = Vec::new();
 //     let mut iter = iter.peekable();
@@ -28,43 +31,52 @@ use crate::{BeaverRubyError, ext, get_ctx};
 pub struct TargetAccessor(pub Arc<Target>);
 
 impl TargetAccessor {
-    fn run(&self, _args: &[magnus::Value]) -> Result<(), magnus::Error> {
-        todo!("reimplement run in beaver and uncomment below")
-        // let context = get_ctx();
-        // context.beaver().map_err(BeaverRubyError::from)?
-        //     .run(self.0, args) // TODO: convert args
-        //     .map_err(BeaverRubyError::from)
-        //     .map_err(Into::into)
+    fn run(&self, args: &[magnus::Value]) -> Result<(), magnus::Error> {
+        let ctx = get_ctx();
+
+        let args = args.iter()
+            .map(|arg| StringOrSymbol::try_from(*arg))
+            .collect::<Result<Vec<StringOrSymbol>, BeaverRubyError>>()?;
+        let args = args.iter().map(|v| v.as_cow()).collect::<Result<Vec<Cow<'_, str>>, BeaverRubyError>>()?;
+
+        ctx.beaver().map_err(BeaverRubyError::from)?
+            .run(self.0.clone(), args.iter().map(|v| v.as_ref()))
+            .map_err(BeaverRubyError::from)
+            .map_err(Into::into)
     }
 
     /// Run the process on a separate thread
-    fn run_thread(&self, _args: &[magnus::Value]) -> Result<magnus::Thread, magnus::Error> {
-        todo!("reimplement run in beaver and uncomment below")
-//         let ruby = unsafe { magnus::Ruby::get_unchecked() };
-//         let context = get_ctx();
-//         let handle: JoinHandle<Result<(), BeaverRubyError>> = std::thread::spawn(move || {
-//             context.beaver().map_err(BeaverRubyError::from)?
-//                 .run(self.0, args)
-//                 .map_err(BeaverRubyError::from)
-//         });
-//
-//         let thr = ruby.thread_create_from_fn(|ruby| {
-//             loop {
-//                 if handle.is_finished() {
-//                     let v = match handle.join() {
-//                         Ok(v) => v.map_err(|err| err.into()),
-//                         Err(err) => Err(BeaverRubyError::panic(err)),
-//                     }?;
-//                     return Ok(v);
-//                 } else {
-//                     ruby.thread_sleep(std::time::Duration::from_millis(10))?;
-//                 }
-//             }
-//         });
-//
-//         thr.run()?;
-//
-//         return Ok(thr);
+    fn run_thread(&self, args: &[magnus::Value]) -> Result<magnus::Thread, magnus::Error> {
+        let args = args.iter()
+            .map(|arg| StringOrSymbol::try_from(*arg).map(|v| v.to_string()))
+            .collect::<Result<Vec<String>, BeaverRubyError>>()?;
+
+        let ruby = unsafe { magnus::Ruby::get_unchecked() };
+        let ctx = get_ctx();
+        let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+        let target = self.0.clone();
+        let handle: JoinHandle<Result<(), BeaverRubyError>> = std::thread::spawn(move || {
+            bvr.run(target, args.into_iter())
+                .map_err(BeaverRubyError::from)
+        });
+
+        let thr = ruby.thread_create_from_fn(|ruby| {
+            loop {
+                if handle.is_finished() {
+                    let v = match handle.join() {
+                        Ok(v) => v.map_err(|err| err.into()),
+                        Err(err) => Err(BeaverRubyError::panic(err)),
+                    }?;
+                    return Ok(v);
+                } else {
+                    ruby.thread_sleep(std::time::Duration::from_millis(10))?;
+                }
+            }
+        });
+
+        thr.run()?;
+
+        return Ok(thr);
     }
 
     fn build(&self) -> Result<(), magnus::Error> {
