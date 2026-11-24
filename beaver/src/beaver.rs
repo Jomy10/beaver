@@ -25,7 +25,9 @@ pub struct Beaver {
     check: Check,
     color_enabled: bool,
     base_dir: Utf8PathBuf,
+    /// base_dir/build
     base_build_dir: Utf8PathBuf,
+    /// base_dir/build/platform/etc
     build_dir: Utf8PathBuf,
     optimization_mode: OptimizationMode,
     pub(crate) debug: bool,

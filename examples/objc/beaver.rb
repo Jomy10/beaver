@@ -5,6 +5,6 @@ C::Executable(
   language: :objc,
   sources: "main.m",
   headers: ".",
-  dependencies: [framework("Foundation")],
-  settings: [:arc]
+  dependencies: [system_framework("Foundation")],
+  arc: true
 )

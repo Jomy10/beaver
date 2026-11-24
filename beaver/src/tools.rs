@@ -109,7 +109,9 @@ impl Compiler {
 static TARGET_TRIPLE: OnceLock<Triple> = OnceLock::new();
 
 pub fn set_target_triple(triple: Triple) {
-    TARGET_TRIPLE.set(triple).unwrap()
+    if TARGET_TRIPLE.set(triple).is_err() {
+        panic!("Target triple already initialized {:?} (bug)", TARGET_TRIPLE.get());
+    }
 }
 
 pub fn target_triple() -> &'static Triple {

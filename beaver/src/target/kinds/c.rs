@@ -376,6 +376,7 @@ impl Target {
                 rule: ar_rule.clone(),
                 outputs: Cow::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
+                implicit: implicit_dependencies,
                 vars: Boa::Borrowed(&[]),
                 ..Default::default()
             }),
@@ -383,6 +384,7 @@ impl Target {
                 rule: jslib_rule.unwrap().clone(),
                 outputs: Cow::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
+                implicit: implicit_dependencies,
                 vars: Boa::Owned(vec![
                     ("linkerFlags".into(), linker_flags)
                 ]),
@@ -395,6 +397,7 @@ impl Target {
                 rule: link_rule,
                 outputs: Cow::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
+                implicit: implicit_dependencies,
                 vars: Boa::Owned(vec![
                     ("linkerFlags".into(), linker_flags)
                 ]),

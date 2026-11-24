@@ -44,7 +44,7 @@ impl ProjectAccessor {
 
     fn name(&self) -> magnus::RString {
         let ruby = unsafe { magnus::Ruby::get_unchecked() };
-        ruby.str_new(&self.0.name)
+        ruby.str_new(&self.0.name())
     }
 }
 

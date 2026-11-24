@@ -10,10 +10,10 @@ use crate::target::Target;
 #[derive(Debug)]
 pub struct Project {
     pub(crate) id: usize,
-    pub name: Cow<'static, str>,
+    pub(crate) name: Cow<'static, str>,
     targets: RwLock<Vec<Arc<Target>>>,
-    pub base_dir: Utf8PathBuf,
-    pub build_dir: Utf8PathBuf,
+    pub(crate) base_dir: Utf8PathBuf,
+    pub(crate) build_dir: Utf8PathBuf,
 }
 
 impl Project {
@@ -29,6 +29,10 @@ impl Project {
 
     pub fn id(&self) -> usize {
         self.id
+    }
+
+    pub fn name(&self) -> &Cow<'static, str> {
+        &self.name
     }
 
     pub fn base_dir(&self) -> &Utf8Path {

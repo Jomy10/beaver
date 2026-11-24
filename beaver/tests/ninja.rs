@@ -27,16 +27,13 @@ fn ninja_write() -> Result<(), Box<dyn Error>> {
     let ctx = Beaver::new(
         base_dir,
         build_dir.as_path(),
-        // Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf()).unwrap(),
-        // Utf8PathBuf::from_path_buf(build_dir).unwrap(),
         None,
         Triple::host(),
         OptimizationMode::Debug,
         true, true
     )?;
 
-    let id = ctx.new_project(String::from("MyProject"), temp_dir.path().to_path_buf().try_into().unwrap());
-    let project = ctx.get_project(id)?;
+    let project = ctx.new_project(String::from("MyProject"), temp_dir.path().to_path_buf().try_into().unwrap());
 
     let target = Target::new_c(
         &project,

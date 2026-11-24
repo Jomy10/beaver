@@ -882,6 +882,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "integration-tests"
+version = "0.0.0"
+dependencies = [
+ "beaver",
+ "beaver-frontend",
+ "beaver-ruby",
+ "camino",
+ "colog",
+ "itertools 0.15.0",
+ "log",
+ "regex",
+ "target-lexicon",
+ "tempdir",
+ "uuid",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

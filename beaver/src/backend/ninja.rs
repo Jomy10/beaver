@@ -161,7 +161,7 @@ impl<'a> Writer<'a> {
                 Self::write_paths(&b.implicit, writer)?;
             }
             if b.order_only.len() > 0 {
-                writer.write(b" |")?;
+                writer.write(b" ||")?;
                 Self::write_paths(&b.order_only, writer)?;
             }
             writer.write(b"\n")?;

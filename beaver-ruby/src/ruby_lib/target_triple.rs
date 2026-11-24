@@ -116,7 +116,7 @@ pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     triple_class.define_method("posix_certified?", magnus::method!(TripleWrapper::is_posix_certified, 0))?;
     triple_class.define_method("darwin?", magnus::method!(TripleWrapper::is_darwin, 0))?;
 
-    ruby.define_global_const("TARGET", TripleWrapper(target_triple().clone()))?;
+    ruby.define_global_function("TARGET", magnus::function!(|| TripleWrapper(target_triple().clone()), 0))?;
     ruby.define_global_const("HOST", TripleWrapper(Triple::host()))?;
 
     Ok(())

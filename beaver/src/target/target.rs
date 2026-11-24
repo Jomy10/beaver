@@ -46,10 +46,32 @@ impl Target {
         self.id.unwrap()
     }
 
+    pub fn projid(&self) -> usize {
+        self.projid
+    }
+
     pub fn name(&self) -> &BoasStr<'static> {
         &self.name
     }
 
+    pub fn direct_dependencies(&self) -> &[Dependency] {
+        &self.dependencies
+    }
+
+    pub fn detail(&self) -> &TargetDetail {
+        &self.detail
+    }
+
+    pub fn language(&self) -> Option<Language> {
+        self.language
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_ref().map(|s| s.as_str())
+    }
+}
+
+impl Target {
     pub fn as_lib(&self) -> Result<&Library, BeaverError> {
         match &self.detail {
             TargetDetail::Library(lib) => Ok(lib),
@@ -89,7 +111,7 @@ impl Target {
             return Err(BeaverError::NotALibrary { target: self.name.clone(), qualified_name: self.ninja_name.clone() });
         }
 
-        if self.artifacts.iter().find(|a| a.ty == ArtifactType::Library(artifact)).is_some() {
+        if self.artifacts.iter().find(|a| a.ty == ArtifactType::Library(artifact)).is_none() {
             return Err(BeaverError::TargetDoesNotHaveArtifact{
                 got: ArtifactType::Library(artifact),
                 target: self.name.to_string()

@@ -10,7 +10,9 @@ members = [
     "utils",
     "program-communicator",
     "spm-manifest",
-    "pkgconfig-parser"
+    "pkgconfig-parser",
+
+    "tests",
 ]
 exclude = [
   "examples/cargo/hello-world"
