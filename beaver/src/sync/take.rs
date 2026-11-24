@@ -61,6 +61,7 @@ impl<T> OnceTake<T> {
         }
     }
 
+    #[allow(unused)]
     pub unsafe fn take_unchecked(&self) -> T {
         unsafe { self.inner.assume_init_read() }
     }

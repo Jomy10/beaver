@@ -42,7 +42,7 @@ impl CStd {
             2017 => if ext { CStd::Gnu17 } else { CStd::C17 },
             2023 => if ext { CStd::Gnu23 } else { CStd::C23 },
             2025 => if ext { CStd::Gnu2Y } else { CStd::C2Y },
-            _ => panic!("Unknown C std: {year}{}", if ext { " gnu extensions" } else { "" }),
+            _ => panic!("Unknown C std: {year}{}", if ext { " with gnu extensions" } else { "" }),
         }
     }
 
@@ -154,7 +154,7 @@ impl CxxStd {
             2023 => if ext { CxxStd::Gnuxx23 } else { CxxStd::Cxx23 },
             2026 => if ext { CxxStd::Gnuxx26 } else { CxxStd::Cxx26 },
             2029 => if ext { CxxStd::Gnuxx29 } else { CxxStd::Cxx29 },
-            _ => panic!("Unknown C++ std: {year}{}", if ext { " gnu extensions" } else { "" }),
+            _ => panic!("Unknown C++ std: {year}{}", if ext { " with gnu extensions" } else { "" }),
         }
     }
 

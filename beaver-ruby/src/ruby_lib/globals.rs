@@ -1,33 +1,17 @@
-use std::path::PathBuf;
+use camino::Utf8PathBuf;
 
-use crate::{BeaverRubyError, CTX};
+use crate::{BeaverRubyError, get_ctx};
 
-fn build_dir(str: String) -> Result<(), magnus::Error> {
-    let context = &CTX.get().unwrap().context();
-
-    let path = PathBuf::from(str);
-
-    context.set_build_dir(path).map_err(|err| BeaverRubyError::from(err))?;
-
-    return Ok(());
+fn build_dir(str: String) {
+    let ctx = get_ctx();
+    ctx.set_build_dir(Utf8PathBuf::from(str.as_str()));
 }
 
-fn add_global_cflags(flags: Vec<String>) -> Result<(), magnus::Error> {
-    let context = &CTX.get().unwrap().context();
-    context.add_global_cflags(flags.into_iter())
-        .map_err(|err| BeaverRubyError::from(err).into())
-}
-
-fn add_global_linker_flags(flags: Vec<String>) -> Result<(), magnus::Error> {
-    let context = &CTX.get().unwrap().context();
-    context.add_global_linker_flags(flags.into_iter())
-        .map_err(|err| BeaverRubyError::from(err).into())
-}
-
-pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
+pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("build_dir", magnus::function!(build_dir, 1))?;
-    ruby.define_global_function("add_global_cflags", magnus::function!(add_global_cflags, 1))?;
-    ruby.define_global_function("add_global_linker_flags", magnus::function!(add_global_linker_flags, 1))?;
+    // deprecated
+    // ruby.define_global_function("add_global_cflags", magnus::function!(add_global_cflags, 1))?;
+    // ruby.define_global_function("add_global_linker_flags", magnus::function!(add_global_linker_flags, 1))?;
 
     return Ok(());
 }

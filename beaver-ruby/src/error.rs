@@ -1,183 +1,147 @@
 use std::any::Any;
-use std::num::{ParseFloatError, ParseIntError};
-use std::process::ExitStatus;
-use std::str::ParseBoolError;
-use std::sync::{Arc, Mutex};
+use std::borrow::Cow;
+use std::io;
+use std::sync::Arc;
 
-use beaver::target::c::{CStd, CxxStd};
-use beaver::target::{ArtifactType, Language};
-use magnus::error::RubyUnavailableError;
+use beaver::BeaverError;
+use beaver::target::params::Language;
+use magnus::IntoValue;
 use magnus::value::ReprValue;
-use strum::IntoEnumIterator;
-use utils::UnsafeSendable;
 
-use crate::CTX;
+use crate::{BeaverRubyContext, get_ctx_arc};
+
+pub struct SafeAccessRubyValue(magnus::value::Opaque<magnus::Value>, Arc<BeaverRubyContext>);
+
+unsafe impl Send for SafeAccessRubyValue {}
+
+impl std::fmt::Display for SafeAccessRubyValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let opaque = self.0;
+        let s: String = self.1.block_on(move || {
+            let ruby = magnus::Ruby::get().unwrap();
+            let obj = ruby.get_inner(opaque);
+            format!("{}{}", obj.to_string(), magnus_err_backtrace(&obj))
+        });
+        f.write_str(&s)
+    }
+}
+
+impl std::fmt::Debug for SafeAccessRubyValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let opaque = self.0;
+        let s: String = self.1.block_on(move || {
+            let ruby = magnus::Ruby::get().unwrap();
+            let obj = ruby.get_inner(opaque);
+            format!("{obj:?}")
+        });
+        f.write_str(&s)
+    }
+}
+
+impl SafeAccessRubyValue {
+    fn value(self) -> magnus::Value {
+        self.0.into_value_with(&magnus::Ruby::get().unwrap())
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum BeaverRubyError {
     #[error(transparent)]
-    RubyUnavailableError(#[from] RubyUnavailableError),
-    #[error("{1}")]
-    MagnusError(magnus::Error, String),
-    // #[error("{}",
-    //     {
-    //         if (unsafe { CTX_RC.assume_init().upgrade().unwrap() }.thread_id == std::thread::current().id()) {
-    //             format!(
-    //                 "{}{}",
-    //                 .1,
-    //                 // include a backtrace
-    //                 .1.value().map_or("".to_string(), |value| value.funcall("backtrace", ())
-    //                     .map_or("".to_string(), |value: magnus::Value| {
-    //                         value.funcall("join", ("\n",))
-    //                             .map_or("".to_string(), |value: magnus::RString| {
-    //                                 match unsafe { value.as_str() } {
-    //                                     Ok(val) => "\n".to_string() + val,
-    //                                     Err(_) => "".to_string()
-    //                                 }
-    //                             })
-    //                         })
-    //                 )
-    //             )
-    //         } else {
-    //             let _out: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-    //             let out = _out.clone();
-    //             block_execute_on(.0, Box::new(|| {
-    //                 let out = out.lock().unwrap();
-    //                 *out = format!(
-    //                     "{}{}",
-    //                     .1,
-    //                     // include a backtrace
-    //                     .1.value().map_or("".to_string(), |value| value.funcall("backtrace", ())
-    //                         .map_or("".to_string(), |value: magnus::Value| {
-    //                             value.funcall("join", ("\n",))
-    //                                 .map_or("".to_string(), |value: magnus::RString| {
-    //                                     match unsafe { value.as_str() } {
-    //                                         Ok(val) => "\n".to_string() + val,
-    //                                         Err(_) => "".to_string()
-    //                                     }
-    //                                 })
-    //                             })
-    //                     )
-    //                 );
-    //                 Ok(())
-    //             })).unwrap();
+    BeaverError(#[from] BeaverError),
 
-    //             _out.lock().unwrap().clone()
-    //         }
-    //     }
-    // )]
-    // MagnusError(RubyThreadSender<'static>, magnus::Error, Arc<BeaverRubyContext>), // The BeaverRubyContext should be kept alive so we can construct the backtrace
-    #[error("IO Error: {0}")]
-    IOError(#[from] std::io::Error),
+    #[error("IO Error{}: {}", .1.as_ref().map(|msg| format!(" {msg}")).unwrap_or("".to_string()), .0)]
+    Io(io::Error, Option<Cow<'static, str>>),
+
+    // Ruby
+    #[error("Ruby is already initialized")]
+    AlreadyInitialized,
     #[error(transparent)]
-    BeaverError(#[from] beaver::BeaverError),
-    #[error("Cannot convert {} to {}", {
-        let ctx = &CTX.get().unwrap();
-        if ctx.thread_id == std::thread::current().id() {
-            if .0.is_nil() {
-                String::from("nil")
-            } else {
-                .0.to_string()
-            }
-        } else {
-            // scuffed implementation
-            let res = Arc::new(Mutex::new(String::new()));
-            let value = UnsafeSendable::new(&raw const *.0);
-            let _res = res.clone();
-            ctx.block_execute_on(Box::new(move || {
-                let value = unsafe { *value.value() };
-                if unsafe {(*value).is_nil()} {
-                    *_res.lock().unwrap() = String::from("nil");
-                } else {
-                    *_res.lock().unwrap() = unsafe { (*value).to_string() };
-                }
-                Ok(())
-            })).unwrap();
-            res.lock().unwrap().clone()
-        }
-    }, .1)]
-    IncompatibleType(magnus::Value, &'static str),
+    RubyUnavailable(#[from] magnus::error::RubyUnavailableError),
     #[error("{0}")]
-    ArgumentError(String),
-    #[error("Found invalid key {0}")]
-    InvalidKey(String),
-    #[error("Couldn't parse URL: {0}")]
-    URLParseError(#[from] url::ParseError),
+    MagnusError(SafeAccessRubyValue),
 
-    #[error("Couldn't convert value to float: {0}")]
-    FloatConversionError(#[from] ParseFloatError),
-    #[error("Couldn't convert value to int: {0}")]
-    IntegerConversionError(#[from] ParseIntError),
-    #[error("Couldn't convert value to bool: {0}")]
-    BooleanConversionError(#[from] ParseBoolError),
-    #[error("{0}")]
-    CLIArgumentError(String),
-    #[error("Exit status {0} while executing {1}")]
-    ShExitFailure(ExitStatus, String),
-    #[error("Invalid arguments (couldn't split): {0}")]
-    ErroneousSplitArgsInput(String),
-    #[error("Couldn't find PATH")]
-    NoPATH,
-    #[error("No command named '{0}' found in PATH")]
-    NoCommand(String),
-    #[error("`set_pkgconfig` can only be called on Meson targets")]
-    SetPkgconfigOnNonMesonTarget,
-    #[error("Method `{1}` does not exist on `{0}`")]
-    MethodNotFound(String, String),
-    #[error("Cannot create dependency on artifact type `{0}`")]
-    WrongArtifactType(ArtifactType),
-    #[error("Invalid standard {}. {}", .0, get_std_values(*.1))]
-    InvalidStandard(String, Option<Language>),
+    // Args
+    #[error("Unknown argument {arg_name} for {function_name}")]
+    UnknownArg {
+        arg_name: String,
+        function_name: String,
+        // TODO
+        // valid: Option<Vec<String>>
+    },
+    #[error("Duplicate argument {0}")]
+    DuplicateArg(String),
+    #[error("Argument {arg_name} is not present for {function_name}")]
+    RequiredArgNotPresent {
+        arg_name: String,
+        function_name: String
+    },
 
-    #[error("{0:?}")]
-    JoinError(Box<dyn Any + Send + 'static>),
+    #[error("Invalid language {0:?} for {1} target")]
+    InvalidLanguage(Language, &'static str),
+    #[error("{0} is not a dependency")]
+    NotADependency(String),
+    #[error("Invalid key '{0}', expected 'public' and/or 'private'")]
+    InvalidKeyForFlags(String),
+
+    // Paths
+    #[error("Couldn't convert path to utf8: {0}")]
+    NonUtf8Path(#[from] camino::FromPathBufError),
+
+    // Parsing
+    #[error("Couldn't convert {0} to {1}")]
+    TryFromError(String, Cow<'static, str>),
+    #[error("Failed to parse {1} from {0}")]
+    ParseError(String, Cow<'static, str>),
+    #[error("Failed to parse URL from {0}: {1}")]
+    UrlParseError(String, url::ParseError),
+
+    #[error("Ruby thread panicked: {0}")]
+    Panic(String),
 }
 
-unsafe impl Send for BeaverRubyError {}
+impl BeaverRubyError {
+    pub fn io(err: io::Error, ctx: impl Into<Cow<'static, str>>) -> Self {
+        BeaverRubyError::Io(err, Some(ctx.into()))
+    }
+
+    pub fn panic(err: Box<dyn Any>) -> Self {
+        Self::Panic(err.downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| err.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "".to_string()))
+    }
+}
 
 impl From<magnus::Error> for BeaverRubyError {
-    fn from(value: magnus::Error) -> Self {
-        // let backtrace = value.value().map_or("".to_string(), |value| value.funcall("backtrace", ())
-        //     .map_or("".to_string(), |value: magnus::Value| {
-        //         value.funcall("join", ("\n",))
-        //             .map_or("".to_string(), |value: magnus::RString| {
-        //                 match unsafe { value.as_str() } {
-        //                     Ok(val) => "\n".to_string() + val,
-        //                     Err(_) => "".to_string()
-        //                 }
-        //             })
-        //     })
-        // );
-
-        let strerr = format!(
-            "{}{}",
-            value,
-            // include a backtrace
-            value.value().map_or("".to_string(), |value| value.funcall("backtrace", ())
-                .map_or("".to_string(), |value: magnus::Value| {
-                    value.funcall("join", ("\n",))
-                        .map_or("".to_string(), |value: magnus::RString| {
-                            match unsafe { value.as_str() } {
-                                Ok(val) => "\n".to_string() + val,
-                                Err(_) => "".to_string()
-                            }
-                        })
-                    })
-            )
-        );
-
-        BeaverRubyError::MagnusError(value, strerr)
+    fn from(err: magnus::Error) -> Self {
+        let val = err.value().expect("found jump as magnus::Error");
+        BeaverRubyError::MagnusError(SafeAccessRubyValue(magnus::value::Opaque::from(val), get_ctx_arc()))
     }
+}
+
+fn magnus_err_backtrace(err: &magnus::Value) -> String {
+    err.funcall("backtrace", ())
+        .map_or(String::new(), |value: magnus::Value|
+            value.funcall("join", ("\n",))
+                .map_or(String::new(), |value: magnus::RString| {
+                    match unsafe { value.as_str() } {
+                        Ok(val) => "\n".to_string() + val,
+                        Err(_) => "".to_string()
+                    }
+                })
+        )
 }
 
 impl From<BeaverRubyError> for magnus::Error {
     fn from(value: BeaverRubyError) -> magnus::Error {
         let ruby = magnus::Ruby::get().unwrap();
         match value {
-            BeaverRubyError::MagnusError(error, _) => error,
-            BeaverRubyError::ArgumentError(argerrstr) => {
+            BeaverRubyError::MagnusError(error) => magnus::Error::from(magnus::Exception::from_value(error.value()).unwrap()),
+            BeaverRubyError::UnknownArg{ arg_name:_, function_name:_ }
+                | BeaverRubyError::RequiredArgNotPresent{ arg_name:_, function_name:_ }
+                | BeaverRubyError::DuplicateArg(_) =>
+            {
                 let exc_class = ruby.exception_arg_error();
-                magnus::Error::new(exc_class, argerrstr)
+                magnus::Error::new(exc_class, value.to_string())
             },
             _ => {
                 let exc_class = ruby.exception_runtime_error();
@@ -187,26 +151,8 @@ impl From<BeaverRubyError> for magnus::Error {
     }
 }
 
-pub type Result<T> = std::result::Result<T, BeaverRubyError>;
-
-fn get_std_values(lang: Option<Language>) -> String {
-    let Some(lang) = lang else {
-        return "".to_string();
-    };
-
-    match lang {
-        Language::C |
-        Language::OBJC => {
-            let mut vals = CStd::iter().map(|o| format!("{:?}", o));
-            let first = vals.next().unwrap();
-            format!("Valid values are:{}", vals.fold(first, |acc, str| acc + ", " + str.as_str()))
-        },
-        Language::CXX |
-        Language::OBJCXX => {
-            let mut vals = CxxStd::iter().map(|o| format!("{:?}", o));
-            let first = vals.next().unwrap();
-            format!("Valid values are:{}", vals.fold(first, |acc, str| acc + ", " + str.as_str()))
-        },
-        _ => "".to_string()
+impl From<std::convert::Infallible> for BeaverRubyError {
+    fn from(e: std::convert::Infallible) -> Self {
+        match e {}
     }
 }

@@ -99,12 +99,9 @@ dependencies = [
  "cargo-manifest",
  "cmake-file-api",
  "colog",
- "console",
  "dashmap",
- "enum_dispatch",
  "globtree",
  "itertools 0.15.0",
- "lazy_static",
  "libc",
  "log",
  "ouroboros",
@@ -128,7 +125,6 @@ dependencies = [
  "url",
  "utils",
  "uuid",
- "zerocopy",
 ]
 
 [[package]]
@@ -169,10 +165,13 @@ name = "beaver-ruby"
 version = "0.0.0"
 dependencies = [
  "beaver",
+ "boar",
  "camino",
  "console",
+ "globtree",
  "log",
  "magnus",
+ "ouroboros",
  "shlex 2.0.1",
  "strum",
  "target-lexicon",
@@ -582,18 +581,6 @@ name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
-
-[[package]]
-name = "enum_dispatch"
-version = "0.3.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa18ce2bc66555b3218614519ac839ddb759a7d6720732f979ef8d13be147ecd"
-dependencies = [
- "once_cell",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "env_filter"
@@ -1974,26 +1961,6 @@ dependencies = [
  "quote",
  "syn 3.0.8",
  "synstructure",
-]
-
-[[package]]
-name = "zerocopy"
-version = "0.8.62"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86502bf56ac7c77571a32e2647bb2a15894565e981fb2a48d7bde2d91c965a9d"
-dependencies = [
- "zerocopy-derive",
-]
-
-[[package]]
-name = "zerocopy-derive"
-version = "0.8.62"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5457206954b06561e2608c7e19cf58b1926586d999c246eebe4502f7e2039d1a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]

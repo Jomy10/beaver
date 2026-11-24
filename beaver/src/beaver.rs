@@ -132,14 +132,15 @@ impl Beaver {
         self.projects.read()
     }
 
-    pub fn new_project(&self, name: impl Into<Cow<'static, str>>, base_dir: Utf8PathBuf) -> usize {
+    pub fn new_project(&self, name: impl Into<Cow<'static, str>>, base_dir: Utf8PathBuf) -> Arc<Project> {
         let name = name.into();
         let mut guard = self.projects.write();
         let id = guard.len();
         let build_dir = self.build_dir.join(name.as_ref());
-        guard.push(Arc::new(Project::new(id, name, base_dir, build_dir)));
+        let proj = Arc::new(Project::new(id, name, base_dir, build_dir));
+        guard.push(proj.clone());
         self.set_current_project(id);
-        return id;
+        return proj;
     }
 
     pub fn set_current_project(&self, id: usize) {

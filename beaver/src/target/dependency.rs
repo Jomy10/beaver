@@ -63,6 +63,10 @@ pub enum DependencyData {
         artifact: Option<LibraryArtifactType>,
         ctx: Weak<Beaver>,
     },
+    ResolvedTarget {
+        target: Arc<Target>,
+        artifact: LibraryArtifactType,
+    },
     Flags {
         cflags: Vec<String>,
         linker_flags: Vec<String>,
@@ -110,6 +114,10 @@ impl DependencyData {
         }
     }
 
+    pub fn new_target(target: Arc<Target>, artifact: LibraryArtifactType) -> Self {
+        Self::ResolvedTarget { target, artifact }
+    }
+
     pub fn new_flags(cflags: Vec<String>, linker_flags: Vec<String>) -> Self {
         Self::Flags {
             cflags,
@@ -155,6 +163,7 @@ impl DependencyData {
                 *artifact = Some(a);
                 Ok(())
             }
+            DependencyData::ResolvedTarget { target, artifact } => Err(BeaverError::DependencyAlreadyHasArtifact(target.name.to_string(), *artifact)),
             DependencyData::Flags {
                 cflags: _,
                 linker_flags: _,
@@ -228,6 +237,9 @@ impl DependencyData {
 
                 Ok(DependencyResolved::Target(target, artifact))
             }
+            DependencyData::ResolvedTarget { target, artifact } => {
+                Ok(DependencyResolved::Target(target, artifact))
+            },
             DependencyData::Flags {
                 cflags,
                 linker_flags,

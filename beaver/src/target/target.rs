@@ -46,6 +46,10 @@ impl Target {
         self.id.unwrap()
     }
 
+    pub fn name(&self) -> &BoasStr<'static> {
+        &self.name
+    }
+
     pub fn as_lib(&self) -> Result<&Library, BeaverError> {
         match &self.detail {
             TargetDetail::Library(lib) => Ok(lib),

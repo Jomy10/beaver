@@ -1,339 +1,434 @@
-use std::collections::HashMap;
-use std::hash::Hash;
-use std::path::{Path, PathBuf};
-use std::str::FromStr;
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::marker::PhantomData;
+use std::ops::Deref;
 
-use beaver::target::custom::BuildCommand;
-use beaver::target::parameters::{Files, Flags, Headers};
-use beaver::target::{Dependency, Language, LazyLibraryArtifactType, LibraryArtifactType, LibraryTargetDependency, TArtifactType, Version};
-use beaver::{Beaver, BeaverError};
+use boar::{Boas, BoasStr};
+use camino::{Utf8Path, Utf8PathBuf};
+use magnus::try_convert::TryConvertOwned;
 use magnus::value::ReprValue;
-use utils::UnsafeSendable;
 
-use crate::ruby_lib::dependency::DependencyWrapper;
-use crate::{BeaverRubyError, block_execute_on};
+use crate::BeaverRubyError;
 
-pub(crate) fn parse_to_string_vec_filter_nil(value: magnus::Value) -> crate::Result<Vec<String>> {
-    if value.is_nil() {
-        Ok(Vec::new())
-    } else if let Some(str) = magnus::RString::from_value(value) {
-        Ok(vec![str.to_string()?])
-    } else if let Some(arr) = magnus::RArray::from_value(value) {
-        let vec = arr.into_iter()
-            .filter(|v| !v.is_nil())
-            .map(|value| {
-                match magnus::RString::from_value(value) {
-                    Some(val) => val.to_string(),
-                    None => Err(BeaverRubyError::IncompatibleType(value, "String").into())
+pub enum StringOrSymbol {
+    String(magnus::RString),
+    Symbol(magnus::Symbol),
+}
+
+impl TryFrom<magnus::Value> for StringOrSymbol {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        if let Some(str) = magnus::RString::from_value(value) {
+            Ok(StringOrSymbol::String(str))
+        } else if let Some(sym) = magnus::Symbol::from_value(value) {
+            Ok(StringOrSymbol::Symbol(sym))
+        } else {
+            Err(BeaverRubyError::TryFromError(
+                value.inspect(),
+                "String or Symbol".into()
+            ))
+        }
+    }
+}
+
+impl magnus::TryConvert for StringOrSymbol {
+    fn try_convert(val: magnus::Value) -> Result<Self, magnus::Error> {
+        Self::try_from(val).map_err(Into::into)
+    }
+}
+
+unsafe impl TryConvertOwned for StringOrSymbol {}
+
+impl StringOrSymbol {
+    pub(crate) fn as_cow(&self) -> Result<Cow<'_, str>, BeaverRubyError> {
+        Ok(match self {
+            StringOrSymbol::String(rstring) => Cow::Borrowed(unsafe { rstring.as_str()? }),
+            StringOrSymbol::Symbol(symbol) => symbol.name()?,
+        })
+    }
+
+    pub(crate) fn into_static_cow(self) -> Result<Cow<'static, str>, BeaverRubyError> {
+        TryInto::try_into(self)
+    }
+}
+
+impl ToString for StringOrSymbol {
+    fn to_string(&self) -> String {
+        match self {
+            StringOrSymbol::String(rstring) => rstring.to_string(),
+            StringOrSymbol::Symbol(symbol) => symbol.to_string(),
+        }
+    }
+}
+
+impl Into<String> for StringOrSymbol {
+    fn into(self) -> String {
+        self.to_string()
+    }
+}
+
+impl TryInto<Cow<'static, str>> for StringOrSymbol {
+    type Error = BeaverRubyError;
+
+    fn try_into(self) -> Result<Cow<'static, str>, Self::Error> {
+        Ok(match self {
+            StringOrSymbol::String(rstring) => Cow::Owned(rstring.to_string()?),
+            StringOrSymbol::Symbol(symbol) => symbol.name()?,
+        })
+    }
+}
+
+impl TryInto<BoasStr<'static>> for StringOrSymbol {
+    type Error = BeaverRubyError;
+
+    fn try_into(self) -> Result<BoasStr<'static>, Self::Error> {
+        Ok(match self {
+            StringOrSymbol::String(rstring) => Boas::Owned(rstring.to_string()?),
+            StringOrSymbol::Symbol(symbol) => match symbol.name()? {
+                Cow::Borrowed(v) => Boas::Static(v),
+                Cow::Owned(v) => Boas::Owned(v),
+            },
+        })
+    }
+}
+
+#[allow(unused)]
+pub enum PathOrURL {
+    PathBuf(Utf8PathBuf),
+    Git(url::Url),
+    Web(url::Url),
+}
+
+impl TryFrom<magnus::Value> for PathOrURL {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        if let Some(str) = magnus::RString::from_value(value) {
+            // SAFETY: we are immediately copying the string, so the ruby value will
+            // not get dropped before we're finished
+            let str = unsafe { str.as_str()? };
+
+            if let Some(url) = str.strip_prefix("git:") {
+                let url = if url.starts_with("git@") {
+                    Cow::Owned(format!("ssh://{url}"))
+                } else {
+                    Cow::Borrowed(url)
+                };
+                Ok(PathOrURL::Git(url::Url::parse(&url).map_err(|err| BeaverRubyError::UrlParseError(value.inspect(), err))?))
+            } else {
+                let url = url::Url::parse(str).map_err(|err| BeaverRubyError::UrlParseError(value.inspect(), err))?;
+                if url.scheme() == "file" {
+                    Ok(PathOrURL::PathBuf(Utf8PathBuf::from(str)))
+                } else {
+                    Ok(PathOrURL::Web(url))
                 }
-            }).collect::<Result<Vec<String>, magnus::Error>>()?;
-        Ok(vec)
-    } else {
-        Err(BeaverRubyError::IncompatibleType(value, "Array or String"))
-    }
-}
-
-/// Parses a ruby string or array into a vector of strings
-pub(crate) fn parse_to_string_vec(value: magnus::Value) -> crate::Result<Vec<String>> {
-    if let Some(str) = magnus::RString::from_value(value) {
-        Ok(vec![str.to_string()?])
-    } else if let Some(arr) = magnus::RArray::from_value(value) {
-        let vec = arr.into_iter().map(|value| {
-            match magnus::RString::from_value(value) {
-                Some(val) => val.to_string(),
-                None => Err(BeaverRubyError::IncompatibleType(value, "String").into())
             }
-        }).collect::<Result<Vec<String>, magnus::Error>>()?;
-        Ok(vec)
-    } else {
-        Err(BeaverRubyError::IncompatibleType(value, "Array or String"))
+            // return Ok(PathOrURL::PathBuf(Utf8PathBuf::from(unsafe { str.as_str()? })));
+        } else if value.respond_to("to_path", false)? {
+            let path: magnus::Value = value.funcall("to_path", ())?;
+            let s: magnus::RString = path.funcall("to_s", ())?;
+            // SAFETY: see above
+            Ok(PathOrURL::PathBuf(Utf8PathBuf::from(unsafe { s.as_str()? })))
+        } else if value.respond_to("scheme", false)? && value.respond_to("to_s", false)? {
+            let scheme = value.funcall("scheme", ())?;
+            let scheme_rstr = magnus::RString::from_value(scheme);
+            let scheme = scheme_rstr.as_ref()
+                .map(|v| unsafe { v.as_str() }.map(Cow::Borrowed)).transpose()?
+                .unwrap_or_else(|| Cow::Owned(scheme.to_string()));
+            let url = unsafe { value.to_s()? };
+            if scheme == "file" {
+                Ok(PathOrURL::PathBuf(Utf8PathBuf::from(url.as_ref())))
+            } else {
+                Ok(PathOrURL::Web(url::Url::parse(&url).map_err(|err| BeaverRubyError::UrlParseError(value.inspect(), err))?))
+            }
+        } else {
+            Err(BeaverRubyError::TryFromError(value.inspect(), "String, Pathname or URI (path or url)".into()))
+        }
     }
 }
 
-fn parse_dependency(value: magnus::Value, context: &Beaver) -> crate::Result<Dependency> {
-    if let Some(str) = magnus::RString::from_value(value) {
-        return parse_lib_dependency_from_str(unsafe { str.as_str()? }, None, context).map(|libdep| Dependency::Library(libdep));
-    } else if let Some(symbol) = magnus::Symbol::from_value(value) {
-        return parse_lib_dependency_from_str(symbol.name()?.as_ref(), None, context).map(|libdep| Dependency::Library(libdep));
-    } else if let Some(dep) = magnus::RTypedData::from_value(value) {
-        let w: &DependencyWrapper = dep.get()?;
-        return Ok(w.0.clone());
-    } else {
-        return Err(BeaverRubyError::IncompatibleType(value, "String, Symbol or Dependency class"))
+pub struct Path(Utf8PathBuf);
+
+impl TryFrom<magnus::Value> for Path {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        if let Some(str) = magnus::RString::from_value(value) {
+            // SAFETY: we are immediately copying the string, so the ruby value will
+            // not get dropped before we're finished
+            return Ok(Path(Utf8PathBuf::from(unsafe { str.as_str()? })));
+        } else if value.respond_to("to_path", false)? {
+            let path: magnus::Value = value.funcall("to_path", ())?;
+            let s: magnus::RString = path.funcall("to_s", ())?;
+            // SAFETY: see above
+            return Ok(Path(Utf8PathBuf::from(unsafe { s.as_str()? })));
+        }
+
+        return Err(BeaverRubyError::TryFromError(value.inspect(), "String or Pathname (path or url)".into()))
     }
 }
 
-/// When artifact is None, will select the default artifact
-fn parse_lib_dependency_from_str(dep: &str, artifact: Option<LibraryArtifactType>, context: &Beaver) -> crate::Result<LibraryTargetDependency> {
-    let target_ref = context.parse_target_ref_lazy(dep)?;
-    let artifact = match artifact {
-        Some(artifact) => LazyLibraryArtifactType::Init(artifact),
-        None => LazyLibraryArtifactType::Default,
+impl Deref for Path {
+    type Target = Utf8Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Into<Utf8PathBuf> for Path {
+    fn into(self) -> Utf8PathBuf {
+        self.0
+    }
+}
+
+pub struct Version(beaver::target::params::Version);
+
+impl TryFrom<magnus::Value> for Version {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        type V = beaver::target::params::Version;
+
+        if let Some(str) = magnus::RString::from_value(value) {
+            Ok(Version(V::parse(Cow::Borrowed(unsafe { str.as_str()? }))))
+        } else if let Some(int) = magnus::Integer::from_value(value) {
+            Ok(Version(V::parse(unsafe { int.to_s()? })))
+        //     Ok(Version(V::Integer(int.to_u64()?)))
+        } else {
+            Err(BeaverRubyError::TryFromError(value.inspect(), "String or Integer".into()))
+        }
+    }
+}
+
+impl Into<beaver::target::params::Version> for Version {
+    fn into(self) -> beaver::target::params::Version {
+        self.0
+    }
+}
+
+pub struct Str(magnus::RString);
+
+impl TryFrom<magnus::Value> for Str {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        if let Some(str) = magnus::RString::from_value(value) {
+            Ok(Str(str))
+        } else {
+            Err(BeaverRubyError::TryFromError(value.inspect(), "String".into()))
+        }
+    }
+}
+
+impl TryFrom<Str> for String {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: Str) -> Result<Self, Self::Error> {
+        value.0.to_string().map_err(Into::into)
+    }
+}
+
+impl Str {
+    pub fn as_str(&self) -> Result<&str, BeaverRubyError> {
+        Ok(unsafe { self.0.as_str()? })
+    }
+}
+
+pub struct Url(url::Url);
+
+impl TryFrom<magnus::Value> for Url {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        Str::try_from(value)
+            .and_then(|str| url::Url::parse(str.as_str()?).map_err(|err| BeaverRubyError::UrlParseError(value.inspect(), err)))
+            .map(Url)
+    }
+}
+
+impl Into<url::Url> for Url {
+    fn into(self) -> url::Url {
+        self.0
+    }
+}
+
+pub struct Language(beaver::target::params::Language);
+
+impl TryFrom<magnus::Value> for Language {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        type L = beaver::target::params::Language;
+        StringOrSymbol::try_from(value)
+            .and_then(|s| L::parse(&s.as_cow()?).ok_or_else(|| BeaverRubyError::ParseError(value.inspect(), "Language".into())))
+            .map(|lang| Language(lang))
+    }
+}
+
+impl Into<beaver::target::params::Language> for Language {
+    fn into(self) -> beaver::target::params::Language {
+        self.0
+    }
+}
+
+pub struct Array<T, O>(Vec<O>, PhantomData<T>);
+
+impl<T, O> TryFrom<magnus::Value> for Array<T, O>
+    where T: TryFrom<magnus::Value>,
+          T::Error: Into<BeaverRubyError>,
+          O: TryFrom<T>,
+          <O as TryFrom<T>>::Error: Into<BeaverRubyError>
+{
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        let Some(arr) = magnus::RArray::from_value(value) else {
+            return Err(BeaverRubyError::TryFromError(value.inspect(), "Array".into()));
+        };
+
+        arr.into_iter()
+            .map(|v| T::try_from(v))
+            .map(|res| res
+                .map_err(|err| Into::<BeaverRubyError>::into(err))
+                .and_then(|t| O::try_from(t).map_err(Into::<BeaverRubyError>::into))
+            )
+            .collect::<Result<Vec<O>, Self::Error>>()
+            .map(|v| Array(v, PhantomData::default()))
+    }
+}
+
+impl<T, O> Into<Vec<O>> for Array<T, O> {
+    fn into(self) -> Vec<O> {
+        self.0
+    }
+}
+
+pub struct FlagsDefaultPrivate(beaver::target::params::Flags);
+pub struct FlagsDefaultPublic(beaver::target::params::Flags);
+
+impl TryFrom<magnus::Value> for FlagsDefaultPrivate {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        parse_flags(value, true).map(|v| FlagsDefaultPrivate(v))
+    }
+}
+
+impl TryFrom<magnus::Value> for FlagsDefaultPublic {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        parse_flags(value, false).map(|v| FlagsDefaultPublic(v))
+    }
+}
+
+fn parse_flags(value: magnus::Value, private_is_default: bool) -> Result<beaver::target::params::Flags, BeaverRubyError> {
+    type F = beaver::target::params::Flags;
+
+    if let Some(flag) = parse_string_or_vec_to_vec(value)? {
+        return Ok(if private_is_default {
+            F::new(Vec::new(), flag)
+        } else {
+            F::new(flag, Vec::new())
+        });
+    } else if let Some(hash) = magnus::RHash::from_value(value) {
+        let mut public: Option<Vec<String>> = None;
+        let mut private: Option<Vec<String>> = None;
+        hash.foreach::<_, magnus::Symbol, magnus::Value>(|k, v| match k.name()?.as_ref() {
+            "public" => {
+                public = parse_string_or_vec_to_vec(v)?;
+                Ok(magnus::r_hash::ForEach::Continue)
+            },
+            "private" => {
+                private = parse_string_or_vec_to_vec(v)?;
+                Ok(magnus::r_hash::ForEach::Continue)
+            },
+            k => Err(BeaverRubyError::InvalidKeyForFlags(k.to_string()).into())
+        })?;
+        return Ok(F::new(public.unwrap_or_default(), private.unwrap_or_default()));
+    } else if value.is_nil() {
+        return Ok(F::new(Vec::new(), Vec::new()));
+    }
+
+    let has_public = value.respond_to("public", false)?;
+    let has_private = value.respond_to("private", false)?;
+
+    let public = if has_public {
+        let v = value.funcall("public", ())?;
+        match parse_string_or_vec_to_vec(v)? {
+            Some(v) => v,
+            None => return Err(BeaverRubyError::TryFromError(v.inspect(), "String, Array or nil".into()))
+        }
+    } else {
+        Vec::new()
     };
 
-    return Ok(LibraryTargetDependency::new_lazy(target_ref, artifact));
-}
-
-pub trait MagnusArtifactConvertExt {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized;
-}
-
-impl<ArtifactType: TArtifactType> MagnusArtifactConvertExt for Vec<ArtifactType> {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        if let Some(str) = magnus::RString::from_value(value) {
-            Ok(vec![ArtifactType::parse(unsafe { str.as_str()? }).map_err(|err| BeaverRubyError::from(err))?])
-        } else if let Some(sym) = magnus::Symbol::from_value(value) {
-            Ok(vec![ArtifactType::parse(&sym.name()?).map_err(|err| BeaverRubyError::from(err))?])
-        } else if let Some(arr) = magnus::RArray::from_value(value) {
-            arr.into_iter().map(|value| {
-                if let Some(str) = magnus::RString::from_value(value) {
-                    ArtifactType::parse(unsafe { str.as_str()? }).map_err(|err| BeaverRubyError::from(err).into())
-                } else if let Some(sym) = magnus::Symbol::from_value(value) {
-                    ArtifactType::parse(&sym.name()?).map_err(|err| BeaverRubyError::from(err).into())
-                } else {
-                    Err(BeaverRubyError::IncompatibleType(value, "Symbol or String").into())
-                }
-            }).collect::<Result<Vec<ArtifactType>, magnus::Error>>()
-        } else {
-            Err(BeaverRubyError::IncompatibleType(value, "Array, symbol or string").into())
+    let private = if has_private {
+        let v = value.funcall("private", ())?;
+        match parse_string_or_vec_to_vec(v)? {
+            Some(v) => v,
+            None => return Err(BeaverRubyError::TryFromError(v.inspect(), "String, Array or nil".into())),
         }
+    } else {
+        Vec::new()
+    };
+
+    Ok(F::new(public, private))
+}
+
+impl Into<beaver::target::params::Flags> for FlagsDefaultPrivate {
+    fn into(self) -> beaver::target::params::Flags {
+        self.0
     }
 }
 
-pub trait MagnusConvertExt {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized;
-}
-
-impl MagnusConvertExt for url::Url {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let Some(value) = magnus::RString::from_value(value) else {
-            return Err(BeaverRubyError::IncompatibleType(value, "String").into());
-        };
-        let strval = unsafe { value.as_str()? };
-        return url::Url::parse(strval).map_err(BeaverRubyError::from).map_err(Into::into);
+impl Into<beaver::target::params::Flags> for FlagsDefaultPublic {
+    fn into(self) -> beaver::target::params::Flags {
+        self.0
     }
 }
 
-impl MagnusConvertExt for Version {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let value = if let Some(str) = magnus::RString::from_value(value) {
-            str.to_string()?
-        } else if let Some(num) = magnus::Fixnum::from_value(value) {
-            num.to_i64().to_string()
-        } else if let Some(f) = magnus::Float::from_value(value) {
-            f.to_f64().to_string()
-        } else {
-            return Err(BeaverRubyError::IncompatibleType(value, "String, Fixnum or Float").into());
-        };
-        let strval = value.as_str();
-        return Ok(Version::parse(strval));
+pub struct StringOrArray(Vec<String>);
+
+impl TryFrom<magnus::Value> for StringOrArray {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        parse_string_or_vec_to_vec(value)?
+            .ok_or_else(|| BeaverRubyError::TryFromError(value.inspect(), "String or Array".into()))
+            .map(StringOrArray)
     }
 }
 
-impl MagnusConvertExt for Language {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let langval = if let Some(value) = magnus::RString::from_value(value) {
-            Language::parse(unsafe { value.as_str()? })
-        } else if let Some(sym) = magnus::Symbol::from_value(value) {
-            Language::parse(&sym.name()?)
-        } else {
-            return Err(BeaverRubyError::IncompatibleType(value, "String or Symbol").into());
-        };
-        let Some(langval) = langval else {
-            return Err(BeaverRubyError::ArgumentError(format!("Invalid language {}", value)).into());
-        };
-        return Ok(langval);
+impl Into<Vec<String>> for StringOrArray {
+    fn into(self) -> Vec<String> {
+        self.0
     }
 }
 
-pub trait MagnusFilesConvertExt {
-    fn try_from_value(value: magnus::Value, base_dir: &Path) -> Result<Self, magnus::Error> where Self: Sized;
+fn parse_string_or_vec_to_vec(value: magnus::Value) -> Result<Option<Vec<String>>, BeaverRubyError> {
+    Ok(if let Some(str) = magnus::RString::from_value(value) {
+        Some(vec![str.to_string()?])
+    } else if magnus::RArray::from_value(value).is_some() {
+        Some(Array::<Str, String>::try_from(value)?.into())
+    } else {
+        None
+    })
 }
 
-impl MagnusFilesConvertExt for Files {
-    fn try_from_value(value: magnus::Value, base_dir: &Path) -> Result<Self, magnus::Error> where Self: Sized {
-       if let Some(str) = magnus::RString::from_value(value) {
-            return Ok(Files::from_pat(str.to_string()?, base_dir.to_path_buf()))
-        } else if let Some(arr) = magnus::RArray::from_value(value) {
-            let rstrarr: Vec<(Option<magnus::RString>, magnus::Value)> = arr.into_iter()
-                    .map(|value| (magnus::RString::from_value(value), value))
-                    .collect();
-            let pats = rstrarr.iter()
-                .map(|(string, value)| {
-                    match string {
-                        Some(str) => Ok(str.to_string()),
-                        None => Err(BeaverRubyError::IncompatibleType(*value, "String").into()),
-                    }
-                }).collect::<Result<Vec<String>, magnus::Error>>()?;
-            return Ok(Files::from_pats(pats, base_dir.to_path_buf()));
-        } else {
-            return Err(BeaverRubyError::IncompatibleType(value, "Array or String").into());
-        }
+pub struct Boolean(bool);
+
+impl TryFrom<magnus::Value> for Boolean {
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        Ok(Boolean(value.to_bool()))
     }
 }
 
-impl MagnusConvertExt for Flags {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let ruby = magnus::Ruby::get().unwrap();
-
-        let res = if value.is_kind_of(ruby.class_string()) || value.is_kind_of(ruby.class_array()) {
-            Ok(Flags::new(parse_to_string_vec_filter_nil(value)?, Vec::new()))
-        } else if let Some(hash) = magnus::RHash::from_value(value) {
-            let public_flags = if let Some(value) = hash.get(ruby.to_symbol("public")) {
-                parse_to_string_vec_filter_nil(value)?
-            } else {
-                Vec::new()
-            };
-            let private_flags = if let Some(value) = hash.get(ruby.to_symbol("private")) {
-                parse_to_string_vec_filter_nil(value)?
-            } else {
-                Vec::new()
-            };
-            Ok(Flags::new(public_flags, private_flags))
-        } else {
-            Err(BeaverRubyError::IncompatibleType(value, "Array, Hash or String").into())
-        };
-
-        res
-    }
-}
-
-impl MagnusConvertExt for Headers {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let ruby = magnus::Ruby::get().unwrap();
-
-        if value.is_kind_of(ruby.class_string()) || value.is_kind_of(ruby.class_array()) {
-            Ok(Headers::new(parse_to_string_vec_filter_nil(value)?.into_iter().map(|str| PathBuf::from(str)).collect(), Vec::new()))
-        } else if let Some(hash) = magnus::RHash::from_value(value) {
-            let public_headers = if let Some(value) = hash.get(ruby.to_symbol("public")) {
-                parse_to_string_vec_filter_nil(value)?.into_iter().map(|str| PathBuf::from(str)).collect()
-            } else {
-                Vec::new()
-            };
-            let private_headers = if let Some(value) = hash.get(ruby.to_symbol("private")) {
-                parse_to_string_vec_filter_nil(value)?.into_iter().map(|str| PathBuf::from(str)).collect()
-            } else {
-                Vec::new()
-            };
-            Ok(Headers::new(public_headers, private_headers))
-        } else {
-            Err(BeaverRubyError::IncompatibleType(value, "Array, Hash or String").into())
-        }
-    }
-}
-
-impl MagnusConvertExt for Vec<String> {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        parse_to_string_vec(value).map_err(Into::into)
-    }
-}
-
-impl<ArtifactType: TArtifactType + Eq + Hash> MagnusConvertExt for HashMap<ArtifactType, PathBuf> {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let Some(value) = magnus::RHash::from_value(value) else {
-            return Err(BeaverRubyError::IncompatibleType(value, "Hash").into());
-        };
-
-        let mut map: HashMap<ArtifactType, PathBuf> = HashMap::new();
-
-        value.foreach(|k: magnus::Value, v: magnus::Value| {
-            let artifact = ArtifactType::parse(unsafe { k.to_s()? }.as_ref()).map_err(BeaverRubyError::from).map_err(Into::<magnus::Error>::into)?;
-            let path = PathBuf::from_str(unsafe { v.to_s()? }.as_ref()).unwrap();
-
-            map.insert(artifact, path);
-
-            Ok(magnus::r_hash::ForEach::Continue)
-        })?;
-
-        return Ok(map);
-    }
-}
-
-impl MagnusConvertExt for BuildCommand {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        let Some(proc) = magnus::block::Proc::from_value(value) else {
-            return Err(BeaverRubyError::IncompatibleType(value, "Proc").into());
-        };
-
-        let proc = Arc::new(UnsafeSendable::new(proc));
-        let weak_ctx = Arc::downgrade(crate::CTX.get().unwrap());
-        return Ok(BuildCommand(Box::new(move || {
-            let Some(ctx) = weak_ctx.upgrade() else {
-                 return Err(BeaverError::AnyError("Ruby context has been dropped".to_string()));
-            };
-
-            let proc = proc.clone();
-            block_execute_on(&ctx.sender.clone(), Box::new(move || {
-                    unsafe { proc.value().call([] as [magnus::Value; 0]) }
-                        .map(|_: magnus::Value| ())
-                        .map_err(|err| BeaverError::AnyError(err.to_string()))
-                        .map_err(|err| BeaverRubyError::BeaverError(err))
-            })).map_err(|err| match err {
-                BeaverRubyError::BeaverError(err) => err,
-                err => BeaverError::AnyError(err.to_string())
-            })
-            // ctx.sender.send(Box::new(move || {
-            // }))
-            // TODO: run on ruby thread
-        })));
-    }
-}
-
-impl<T: MagnusConvertExt> MagnusConvertExt for Vec<T> {
-    fn try_from_value(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        if let Some(arr) = magnus::RArray::from_value(value) {
-            let mut values = Vec::new();
-            values.reserve_exact(arr.len());
-            for value in arr {
-                values.push(T::try_from_value(value)?);
-            }
-            return Ok(values);
-        } else {
-            return Ok(vec![T::try_from_value(value)?]);
-        }
-    }
-}
-
-pub trait MagnusConvertContextExt {
-    fn try_from_value(value: magnus::Value, context: &Beaver) -> Result<Self, magnus::Error> where Self: Sized;
-}
-
-impl MagnusConvertContextExt for Vec<Dependency> {
-    fn try_from_value(value: magnus::Value, context: &Beaver) -> Result<Self, magnus::Error> where Self: Sized {
-        if let Some(arr) = magnus::RArray::from_value(value) {
-            arr.into_iter()
-                .filter(|v| !v.is_nil()) // Ignore nil values
-                .map(|value| {
-                    parse_dependency(value, context)
-                }).collect::<crate::Result<Vec<Dependency>>>()
-                .map_err(BeaverRubyError::from)
-                .map_err(Into::into)
-        } else {
-            parse_dependency(value, context).map(|dep| vec![dep])
-                .map_err(Into::into)
-        }
-    }
-}
-
-impl MagnusConvertContextExt for Dependency {
-    fn try_from_value(value: magnus::Value, context: &Beaver) -> Result<Self, magnus::Error> where Self: Sized {
-        parse_dependency(value, context).map_err(Into::into)
-    }
-}
-
-pub trait MagnusStringConvertExt {
-    fn from_string_or_sym(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized;
-}
-
-impl MagnusStringConvertExt for String {
-    fn from_string_or_sym(value: magnus::Value) -> Result<Self, magnus::Error> where Self: Sized {
-        if let Some(str) = magnus::RString::from_value(value) {
-            str.to_string()
-        } else if let Some(sym) = magnus::Symbol::from_value(value) {
-            Ok(sym.name()?.to_string())
-        } else {
-            Err(BeaverRubyError::IncompatibleType(value, "String or Symbol").into())
-        }
+impl Into<bool> for Boolean {
+    fn into(self) -> bool {
+        self.0
     }
 }

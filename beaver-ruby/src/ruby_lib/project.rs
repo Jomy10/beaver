@@ -1,104 +1,87 @@
-use std::path::PathBuf;
-
-use beaver::project;
-use beaver::traits::AnyProject;
+use camino::{Utf8Path, Utf8PathBuf};
 use magnus::value::ReprValue;
 
-use crate::{BeaverRubyError, CTX};
+use crate::args::Args;
+use crate::ext::StringOrSymbol;
+use crate::{BeaverRubyError, ext, get_ctx};
 
 use super::project_accessor::ProjectAccessor;
-use super::Arg;
 
 // TODO: allow first argument to be string (name)
 fn define_project(ruby: &magnus::Ruby, args: magnus::RHash) -> Result<ProjectAccessor, magnus::Error> {
-    let context = &CTX.get().unwrap().context();
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
 
-    let mut name: Arg<String> = Arg::new("name");
-    let mut base_dir: Arg<PathBuf> = Arg::new("base_dir");
+    let mut proj_args = Args::new("Project")
+        .with_arg("name")
+        .with_arg("base_dir");
 
     args.foreach(|key: magnus::Symbol, value: magnus::Value| {
-        match key.name()?.as_ref() {
-            "name" => {
-                let name_value = magnus::RString::from_value(value);
-                let value = if let Some(str) = name_value {
-                    str.to_string()
-                } else {
-                    if let Some(symbol) = magnus::Symbol::from_value(value) {
-                        Ok(symbol.to_string())
-                    } else {
-                        Err(BeaverRubyError::IncompatibleType(value, "String or Symbol").into())
-                    }
-                }?;
-                name.set(value)?;
-            },
-            "base_dir" => {
-                let value = match magnus::RString::from_value(value){
-                    Some(str) => str.to_string(),
-                    None => Err(BeaverRubyError::IncompatibleType(value, "String").into())
-                }?;
-                base_dir.set(PathBuf::from(value))?;
-            },
-            _ => {return Err(BeaverRubyError::InvalidKey(key.to_string()).into());}
-        }
-
+        proj_args.set(&key.name()?, value)?;
         Ok(magnus::r_hash::ForEach::Continue)
     })?;
 
     // let curdir = std::env::current_dir().map_err(|err| BeaverRubyError::from(err))?;
-    let script_dir = ruby.module_kernel().funcall("__dir__", ())?;
+    let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
+    let script_dir = Utf8Path::new(unsafe { script_dir.as_str()? });
+    let base_dir: Utf8PathBuf = if let Some(base_dir) = proj_args.get::<ext::Path>("base_dir")? {
+        script_dir.join(Into::<Utf8PathBuf>::into(base_dir))
+    } else {
+        script_dir.to_path_buf()
+    };
 
-    let project: AnyProject = AnyProject::Beaver(project::beaver::Project::new(
-        name.get()?,
-        base_dir.get_opt().unwrap_or(script_dir),
-        &context.get_build_dir().map_err(|err| BeaverRubyError::from(err))?
-    ).map_err(|err| BeaverRubyError::from(err))?);
+    let proj = bvr.new_project(
+        proj_args.get_required::<StringOrSymbol>("name")?.into_static_cow()?,
+        base_dir
+    );
 
-    let project_index = context.add_project(project).map_err(|err| BeaverRubyError::from(err))?;
-
-    let project_accessor = ProjectAccessor { id: project_index };
+    let project_accessor = ProjectAccessor(proj);
 
     Ok(project_accessor)
 }
 
 // fn import_cmake(dir: String, cmake_flags: Option<magnus::RArray>) -> Result<(), magnus::Error> {
-fn import_cmake(args: &[magnus::Value]) -> Result<(), magnus::Error> {
-    let args = magnus::scan_args::scan_args::<
-        (String,), // required
-        (Option<magnus::RArray>,), // optional
-        (),
-        (),
-        (),
-        ()
-    >(args)?;
-    let dir = args.required.0;
-    let cmake_flags = args.optional.0;
-    let context = &CTX.get().unwrap().context();
-    let cmake_flags = if let Some(cmake_flags) = cmake_flags {
-        cmake_flags.into_iter().map(|v| v.to_string()).collect()
-    } else {
-        Vec::new()
-    };
-    let cmake_flags: Vec<&str> = cmake_flags.iter().map(|str| str.as_str()).collect();
-    project::cmake::import(&PathBuf::from(dir), &cmake_flags, &context)
-        .map_err(|err| BeaverRubyError::from(err).into())
+fn import_cmake(_args: &[magnus::Value]) -> Result<(), magnus::Error> {
+    todo!()
+    // let args = magnus::scan_args::scan_args::<
+    //     (String,), // required
+    //     (Option<magnus::RArray>,), // optional
+    //     (),
+    //     (),
+    //     (),
+    //     ()
+    // >(args)?;
+    // let dir = args.required.0;
+    // let cmake_flags = args.optional.0;
+    // let context = &CTX.get().unwrap().context();
+    // let cmake_flags = if let Some(cmake_flags) = cmake_flags {
+    //     cmake_flags.into_iter().map(|v| v.to_string()).collect()
+    // } else {
+    //     Vec::new()
+    // };
+    // let cmake_flags: Vec<&str> = cmake_flags.iter().map(|str| str.as_str()).collect();
+    // project::cmake::import(&PathBuf::from(dir), &cmake_flags, &context)
+    //     .map_err(|err| BeaverRubyError::from(err).into())
 }
 
 // TODO: optional splat -> cargo flags
-fn import_cargo(dir: String) -> Result<(), magnus::Error> {
-    let context = &CTX.get().unwrap().context();
-    project::cargo::import(&PathBuf::from(dir), vec![], &context)
-        .map_err(|err| BeaverRubyError::from(err).into())
+fn import_cargo(_dir: String) -> Result<(), magnus::Error> {
+    todo!()
+    // let context = &CTX.get().unwrap().context();
+    // project::cargo::import(&PathBuf::from(dir), vec![], &context)
+    //     .map_err(|err| BeaverRubyError::from(err).into())
 }
 
-fn import_spm(dir: String) -> Result<ProjectAccessor, magnus::Error> {
-    let context = &CTX.get().unwrap().context();
-    let id = project::spm::import(&PathBuf::from(dir), &context)
-        .map_err(BeaverRubyError::from)?;
-    let project_accessor = ProjectAccessor { id };
-    return Ok(project_accessor);
+fn import_spm(_dir: String) -> Result<ProjectAccessor, magnus::Error> {
+    todo!()
+    // let context = &CTX.get().unwrap().context();
+    // let id = project::spm::import(&PathBuf::from(dir), &context)
+    //     .map_err(BeaverRubyError::from)?;
+    // let project_accessor = ProjectAccessor { id };
+    // return Ok(project_accessor);
 }
 
-fn import_meson(args: &[magnus::Value]) -> Result<(), magnus::Error> {
+fn import_meson(_args: &[magnus::Value]) -> Result<(), magnus::Error> {
     // Params:
     // - path to meson project
     // - An array of flags to pass to `meson configure`
@@ -110,43 +93,50 @@ fn import_meson(args: &[magnus::Value]) -> Result<(), magnus::Error> {
     // ini_file = File.absolute_path("emscripten.ini")
     // import_meson cairo_p, ["--cross-file", ini_file], [ini_file]
     // ```
-    let args = magnus::scan_args::scan_args::<
-        (String,), // required
-        (Option<magnus::RArray>, Option<magnus::RArray>), // optional
-        (),
-        (),
-        (),
-        ()
-    >(args)?;
-    let dir = args.required.0;
+//     let args = magnus::scan_args::scan_args::<
+//         (String,), // required
+//         (Option<magnus::RArray>, Option<magnus::RArray>), // optional
+//         (),
+//         (),
+//         (),
+//         ()
+//     >(args)?;
+//     let dir = args.required.0;
+//
+//     let meson_flags = if let Some(flags) = args.optional.0 {
+//         flags.into_iter().map(|v| v.to_string()).collect()
+//     } else {
+//         Vec::new()
+//     };
+//     let meson_flags: Vec<_> = meson_flags.iter().map(|str| str.as_str()).collect();
+//
+//     let additional_dep_files = if let Some(files) = args.optional.1 {
+//         files.into_iter().map(|v| v.to_string()).collect()
+//     } else {
+//         Vec::new()
+//     };
+//     let additional_dep_files: Vec<_> = additional_dep_files.iter().map(|str| PathBuf::from(str)).collect();
+//
+//     let context = &CTX.get().unwrap().context();
+//     project::meson::import(&PathBuf::from(dir), &meson_flags, &additional_dep_files, &context)
+//         .map_err(|err| magnus::Error::from(BeaverRubyError::from(err)))?;
+//     Ok(())
+    todo!()
+}
 
-    let meson_flags = if let Some(flags) = args.optional.0 {
-        flags.into_iter().map(|v| v.to_string()).collect()
-    } else {
-        Vec::new()
-    };
-    let meson_flags: Vec<_> = meson_flags.iter().map(|str| str.as_str()).collect();
+fn set_current_project(proj: magnus::Value) -> Result<(), magnus::Error> {
+    let proj = StringOrSymbol::try_from(proj)?;
 
-    let additional_dep_files = if let Some(files) = args.optional.1 {
-        files.into_iter().map(|v| v.to_string()).collect()
-    } else {
-        Vec::new()
-    };
-    let additional_dep_files: Vec<_> = additional_dep_files.iter().map(|str| PathBuf::from(str)).collect();
-
-    let context = &CTX.get().unwrap().context();
-    project::meson::import(&PathBuf::from(dir), &meson_flags, &additional_dep_files, &context)
-        .map_err(|err| magnus::Error::from(BeaverRubyError::from(err)))?;
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+    let id = bvr.get_project_by_name(&proj.as_cow()?)
+        .map_err(BeaverRubyError::from)?
+        .id();
+    bvr.set_current_project(id);
     Ok(())
 }
 
-fn set_current_project(proj: String) -> Result<(), magnus::Error> {
-    let context = &CTX.get().unwrap().context();
-    context.set_current_project(&proj)
-        .map_err(|err| BeaverRubyError::from(err).into())
-}
-
-pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
+pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("Project", magnus::function!(define_project, 1))?;
     ruby.define_global_function("import_cmake", magnus::function!(import_cmake, -1))?;
     ruby.define_global_function("import_cargo", magnus::function!(import_cargo, 1))?;

@@ -1,7 +1,8 @@
+use beaver::tools::target_triple;
 use magnus::Module;
 use target_lexicon::{OperatingSystem, Triple};
 
-use crate::CTX;
+use crate::BeaverRubyError;
 
 #[magnus::wrap(class = "Triple")]
 pub struct TripleWrapper(pub(crate) Triple);
@@ -101,9 +102,7 @@ impl TripleWrapper {
     }
 }
 
-pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
-    let context = &CTX.get().unwrap().context();
-
+pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     let triple_class = ruby.define_class("Triple", ruby.class_object())?;
     triple_class.define_method("to_s", magnus::method!(TripleWrapper::to_s, 0))?;
     triple_class.define_method("arch", magnus::method!(TripleWrapper::arch, 0))?;
@@ -117,7 +116,7 @@ pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
     triple_class.define_method("posix_certified?", magnus::method!(TripleWrapper::is_posix_certified, 0))?;
     triple_class.define_method("darwin?", magnus::method!(TripleWrapper::is_darwin, 0))?;
 
-    ruby.define_global_const("TARGET", TripleWrapper(context.target_triple().clone()))?;
+    ruby.define_global_const("TARGET", TripleWrapper(target_triple().clone()))?;
     ruby.define_global_const("HOST", TripleWrapper(Triple::host()))?;
 
     Ok(())

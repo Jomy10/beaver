@@ -1,75 +1,54 @@
-use beaver::traits::Project;
-use beaver::BeaverError;
+use std::sync::Arc;
+
+use beaver::project::Project;
 
 use magnus::Module;
 
-use crate::{BeaverRubyError, CTX};
+use crate::{BeaverRubyError, get_ctx};
 
 use super::target_accessor::TargetAccessor;
 
 #[derive(Debug)]
 #[magnus::wrap(class = "ProjectAccessor")]
-pub struct ProjectAccessor {
-    pub id: usize,
-}
+pub struct ProjectAccessor(pub Arc<Project>);
 
 impl ProjectAccessor {
     fn access(name: String) -> Result<ProjectAccessor, magnus::Error> {
-        let context = &CTX.get().unwrap().context();
-        let projects = context.projects().map_err(|err| BeaverRubyError::from(err))?;
-        let project = projects.iter().find(|project| project.name() == name);
-        let Some(project) = project else {
-            return Err(BeaverRubyError::from(BeaverError::NoProjectNamed(name.to_string())).into());
-        };
-
-        return Ok(ProjectAccessor { id: project.id().unwrap() });
+        let ctx = get_ctx();
+        let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+        let proj = bvr.get_project_by_name(&name).map_err(BeaverRubyError::from)?;
+        Ok(ProjectAccessor(proj))
     }
 
     fn access_current() -> Result<ProjectAccessor, magnus::Error> {
-        let context = &CTX.get().unwrap().context();
-        let current_project = context.current_project_index()
-            .ok_or_else(|| BeaverRubyError::from(BeaverError::NoProjects))?;
-        return Ok(ProjectAccessor { id: current_project });
+        let ctx = get_ctx();
+        let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+        let curr_proj = bvr.get_current_project().map_err(BeaverRubyError::from)?;
+        Ok(ProjectAccessor(curr_proj))
     }
 
     fn target(&self, name: String) -> Result<TargetAccessor, magnus::Error> {
-        let context = &CTX.get().unwrap().context();
-        let projects = context.projects().map_err(|err| BeaverRubyError::from(err))?;
-        let target = projects[self.id].find_target(&name).map_err(|err| BeaverRubyError::from(err))?;
-        let Some(target) = target else {
-            return Err(BeaverRubyError::from(BeaverError::NoTargetNamed(name, projects[self.id].name().to_string())).into());
-        };
-
-        Ok(TargetAccessor { projid: self.id, id: target })
+        let target = self.0.get_target_by_name(&name).map_err(BeaverRubyError::from)?;
+        Ok(TargetAccessor(target))
     }
 
-    fn build_dir(&self) -> Result<magnus::RString, magnus::Error> {
-        let context = &CTX.get().unwrap().context();
+    fn build_dir(&self) -> magnus::RString {
         let ruby = unsafe { magnus::Ruby::get_unchecked() };
-        let projects = context.projects().map_err(|err| BeaverRubyError::from(err))?;
-        Ok(ruby.str_new(projects[self.id].build_dir().as_os_str().to_str()
-            .ok_or_else(|| BeaverRubyError::from(BeaverError::NonUTF8OsStr(projects[self.id].base_dir().as_os_str().to_os_string())))?
-        ))
+        ruby.str_new(self.0.build_dir().as_str())
     }
 
-    fn base_dir(&self) -> Result<magnus::RString, magnus::Error> {
-        let context = &CTX.get().unwrap().context();
+    fn base_dir(&self) -> magnus::RString {
         let ruby = unsafe { magnus::Ruby::get_unchecked() };
-        let projects = context.projects().map_err(|err| BeaverRubyError::from(err))?;
-        Ok(ruby.str_new(projects[self.id].base_dir().as_os_str().to_str()
-            .ok_or_else(|| BeaverRubyError::from(BeaverError::NonUTF8OsStr(projects[self.id].base_dir().as_os_str().to_os_string())))?
-        ))
+        ruby.str_new(self.0.base_dir().as_str())
     }
 
-    fn name(&self) -> Result<magnus::RString, magnus::Error> {
-        let context = &CTX.get().unwrap().context();
+    fn name(&self) -> magnus::RString {
         let ruby = unsafe { magnus::Ruby::get_unchecked() };
-        let projects = context.projects().map_err(|err| BeaverRubyError::from(err))?;
-        Ok(ruby.str_new(projects[self.id].name()))
+        ruby.str_new(&self.0.name)
     }
 }
 
-pub fn register(ruby: &magnus::Ruby) -> crate::Result<()> {
+pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     let class = ruby.define_class("ProjectAccessor", ruby.class_object())?;
     class.define_method("target", magnus::method!(ProjectAccessor::target, 1))?;
     class.define_method("build_dir", magnus::method!(ProjectAccessor::build_dir, 0))?;

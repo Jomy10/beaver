@@ -5,7 +5,7 @@ authors.workspace = true
 
 [dependencies]
 magnus = { workspace = true, features = ["embed", "rb-sys"] }
-rb-sys = { workspace = true, features = [] } # TODO: option for dynamic
+# rb-sys = { workspace = true, features = [] } # TODO: option for dynamic
 
 thiserror = { workspace = true }
 log = { workspace = true }
@@ -14,6 +14,10 @@ target-lexicon = { workspace = true }
 shlex = { workspace = true }
 strum = { workspace = true }
 console = { workspace = true }
+camino = { workspace = true }
+boar = { workspace = true }
+ouroboros = { workspace = true }
+globtree = { workspace = true }
 
 beaver = { path = "../beaver" }
 utils = { path = "../utils", features = ["junctions"] }
