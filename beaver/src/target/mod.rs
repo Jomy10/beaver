@@ -7,4 +7,4 @@ moduse!(dependency);
 
 pub mod params;
 pub mod kinds;
-pub(crate) mod flag_writer;
+pub mod flag_writer;
