@@ -7,9 +7,9 @@ use boar::BoasStr;
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
 use url::Url;
+use utils::sync::OnceTake;
 
 use crate::backend::ninja;
-use crate::sync::OnceTake;
 use crate::target::flag_writer::FlagWriter;
 use crate::target::{Dependency, DependencyResolved, Executable, Library};
 use crate::{Beaver, BeaverError};

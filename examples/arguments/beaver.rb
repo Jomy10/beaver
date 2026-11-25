@@ -11,7 +11,7 @@
 # Can be used like:
 #   beaver -- --sdl-version 3
 #   beaver -- -s 3
-sdlVersion = opt "sdl-version", "s", default: 2
+sdlVersion = arg "sdl-version", "s", default: 2
 
 # Define a flag
 # Flags have no value but represent a boolean. default is false
@@ -48,7 +48,7 @@ end
 cmd "printArg" do
   # Arguments can also be inside of cmds or if blocks, etc.
   # It will only take the argument if this block is executed
-  argName = opt "argument-name", default: nil
+  argName = arg "argument-name", default: nil
   case argName
     when "sdl-version" then puts sdlVersion
     when "from-source" then puts buildFromSource

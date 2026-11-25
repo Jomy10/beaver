@@ -8,10 +8,10 @@ use camino::Utf8Path;
 use log::warn;
 use target_lexicon::OperatingSystem;
 use url::Url;
+use utils::sync::OnceTake;
 
 use crate::backend::{ninja, rules};
 use crate::platform::dynlib_linker_flags_for_os;
-use crate::sync::OnceTake;
 use crate::target::flag_writer::FlagWriter;
 use crate::tools::target_triple;
 use crate::{BeaverError, target, tools};

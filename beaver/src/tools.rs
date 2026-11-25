@@ -181,3 +181,7 @@ pub static SWIFT: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
 pub static MESON: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
     Tool { name: "meson", env: Some("MESON"), ..Default::default() }.find()
 });
+
+pub static SH: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
+    Tool { name: "sh", aliases: Some(&["zsh", "bash", "fish", "csh", "tcsh", "ksh", "powershell"]), env: Some("SHELL") }.find()
+});

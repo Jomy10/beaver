@@ -1,4 +1,6 @@
+use std::error::Error;
 use std::fmt::Write;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -97,7 +99,31 @@ pub fn default_beaver(script: impl AsRef<Path>)
         Triple::host(),
         OptimizationMode::Debug,
         true, true,
-        script
+        script,
+        [].into_iter()
+    )?;
+
+    Ok((bvr, rb, base_dir.to_path_buf()))
+}
+
+pub fn default_beaver_with_args(script: impl AsRef<Path>, args: impl Iterator<Item = String>)
+    -> Result<(
+        Arc<Beaver>,
+        Arc<BeaverRubyContext>,
+        PathBuf
+    ), Box<dyn std::error::Error>>
+{
+    let temp_dir = tempdir::TempDir::new(&format!("beaver_test_{}", uuid::Uuid::new_v4()))?;
+    let base_dir = temp_dir.path();
+
+    let (bvr, rb) = execute_beaver_script(
+        base_dir,
+        None,
+        Triple::host(),
+        OptimizationMode::Debug,
+        true, true,
+        script,
+        args
     )?;
 
     Ok((bvr, rb, base_dir.to_path_buf()))
@@ -142,4 +168,23 @@ fn tree_impl(dir: &Path, indent: u32, buffer: &mut String) {
 
 pub fn init_log() {
     colog::basic_builder().is_test(true).filter_level(log::LevelFilter::Trace).init();
+}
+
+pub fn capture_stdout(f: impl FnOnce()) -> String {
+    let mut buf = gag::BufferRedirect::stdout().unwrap();
+    f();
+    let mut out = String::new();
+    buf.read_to_string(&mut out).unwrap();
+    return out;
+}
+
+pub fn capture_stdout_stderr(f: impl FnOnce()) -> (String, String) {
+    let mut out = gag::BufferRedirect::stdout().unwrap();
+    let mut err = gag::BufferRedirect::stderr().unwrap();
+    f();
+    let mut outs = String::new();
+    let mut errs = String::new();
+    out.read_to_string(&mut outs).unwrap();
+    err.read_to_string(&mut errs).unwrap();
+    return (outs, errs);
 }

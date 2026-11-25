@@ -1,30 +1,45 @@
 use std::borrow::Cow;
+use std::cell::UnsafeCell;
+use std::mem::MaybeUninit;
+use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::nonpoison::{RwLock, RwLockReadGuard};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use crate::BeaverError;
-use crate::target::Target;
+use crate::project::BeaverProject;
+use crate::project::traits::ProjectDetail;
 
 #[derive(Debug)]
 pub struct Project {
     pub(crate) id: usize,
     pub(crate) name: Cow<'static, str>,
-    targets: RwLock<Vec<Arc<Target>>>,
     pub(crate) base_dir: Utf8PathBuf,
     pub(crate) build_dir: Utf8PathBuf,
+    detail: ProjectDetailWrapper,
 }
 
+#[derive(Debug)]
+struct ProjectDetailWrapper(pub(crate) UnsafeCell<MaybeUninit<Box<dyn ProjectDetail + Send + Sync>>>);
+
+// UnsafeCell is only used in initialization of the project to set the parent
+// never mutated after that
+unsafe impl Send for ProjectDetailWrapper {}
+unsafe impl Sync for ProjectDetailWrapper {}
+
 impl Project {
-    pub(crate) fn new(id: usize, name: Cow<'static, str>, base_dir: Utf8PathBuf, build_dir: Utf8PathBuf) -> Self {
-        Self {
+    pub(crate) fn new_beaver(id: usize, name: Cow<'static, str>, base_dir: Utf8PathBuf, build_dir: Utf8PathBuf) -> Arc<Self> {
+        let proj = Arc::new(Self {
             id,
             name,
-            targets: RwLock::new(Vec::new()),
             base_dir,
-            build_dir
-        }
+            build_dir,
+            detail: ProjectDetailWrapper(UnsafeCell::new(MaybeUninit::uninit()))
+        });
+
+        let weak = Arc::downgrade(&proj);
+        unsafe { proj.detail.0.get().write(MaybeUninit::new(Box::new(BeaverProject::new(weak)))) };
+
+        return proj;
     }
 
     pub fn id(&self) -> usize {
@@ -43,31 +58,45 @@ impl Project {
         &self.build_dir
     }
 
-    pub fn get_target(&self, id: usize) -> crate::Result<Arc<Target>> {
-        self.targets.read()
-            .get(id)
-            .ok_or(BeaverError::NoTargetWithId(id, self.name.clone()))
-            .cloned()
-    }
-
-    pub fn get_target_by_name(&self, name: &str) -> crate::Result<Arc<Target>> {
-        self.targets.read()
-            .iter().find(|t| t.name.as_ref() == name)
-            .ok_or_else(|| BeaverError::NoTargetNamed { target: name.to_string(), project: self.name.clone() })
-            .cloned()
-    }
-
-    pub fn targets(&self) -> RwLockReadGuard<'_, Vec<Arc<Target>>> {
-        self.targets.read()
-    }
-
-    pub fn add_target(&self, mut target: Target) {
-        let mut guard = self.targets.write();
-        let id = guard.len();
-        target.id = Some(id);
-        assert_eq!(target.projid, self.id);
-        // target.projid = self.id.unwrap();
-        target.build_dir = self.build_dir.join(target.name.as_ref());
-        guard.push(Arc::new(target));
+    fn detail(&self) -> &Box<dyn ProjectDetail + Send + Sync> {
+        unsafe { self.detail.0.as_ref_unchecked().assume_init_ref() }
     }
 }
+
+impl Deref for Project {
+    type Target = Box<dyn ProjectDetail + Send + Sync>;
+
+    fn deref(&self) -> &Self::Target {
+        self.detail()
+    }
+}
+
+// impl ProjectDetail for Project {
+//     fn parent(&self) -> &crate::project::Project {
+//         &self
+//     }
+//
+//     fn targets<'a>(&'a self) -> Box<dyn std::ops::Deref<Target = Vec<Arc<Target>>> + 'a> {
+//         self.detail().targets()
+//     }
+//
+//     fn as_mutable(&self) -> Option<Box<&dyn super::traits::MutableProjectDetail>> {
+//         self.detail().as_mutable()
+//     }
+//
+//     fn get_target_by_id(&self, id: usize) -> crate::Result<Arc<Target>> {
+//         self.detail().get_target_by_id(id)
+//     }
+//
+//     fn get_target_by_name(&self, name: &str) -> crate::Result<Arc<Target>> {
+//         self.detail().get_target_by_name(name)
+//     }
+//
+//     fn default_executable(&self) -> Option<Arc<Target>> {
+//         self.detail().default_executable()
+//     }
+//
+//     fn try_as_mutable(&self) -> crate::Result<Box<&dyn super::traits::MutableProjectDetail>> {
+//         self.detail().try_as_mutable()
+//     }
+// }

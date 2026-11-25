@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::BeaverRubyError;
 
+/// Named function arguments
 pub struct Args<'a> {
     function_name: &'a str,
     args: HashMap<&'a str, Option<magnus::Value>>,
@@ -50,25 +51,29 @@ impl<'a> Args<'a> {
         Ok(self)
     }
 
-    pub fn get_mapped<T, E: From<BeaverRubyError>>(&self, name: &str, map_fn: impl FnOnce(magnus::Value) -> Result<T, E>) -> Result<Option<T>, E> {
+    pub fn get_value(&self, name: &str) -> Result<Option<magnus::Value>, BeaverRubyError> {
         let Some(val) = self.args.get(name) else {
             if let Some(arg_name) = self.aliases.get(name) {
-                return self.get_mapped(*arg_name, map_fn);
+                return self.get_value(*arg_name);
             }
 
             return Err(BeaverRubyError::UnknownArg { arg_name: name.to_string(), function_name: self.function_name.to_string() }.into());
         };
+//
+//         if let Some(arg_name) = self.aliases.get(name) {
+//             return self.get_value(*arg_name);
+//         }
+//
+        return Ok(*val);
+    }
 
-        if let Some(arg_name) = self.aliases.get(name) {
-            return self.get_mapped(*arg_name, map_fn);
-        }
-
-        let Some(val) = val else {
+    pub fn get_mapped<T, E: From<BeaverRubyError>>(&self, name: &str, map_fn: impl FnOnce(magnus::Value) -> Result<T, E>) -> Result<Option<T>, E> {
+        let Some(val) = self.get_value(name)? else {
             // Argument not set
             return Ok(None);
         };
 
-        map_fn(*val)
+        map_fn(val)
             .map(Some)
             .map_err(|err| err.into())
     }
@@ -85,20 +90,6 @@ impl<'a> Args<'a> {
         where T::Error: From<BeaverRubyError>
     {
         self.get_mapped::<T, T::Error>(name, T::try_from)
-//         let Some(val) = self.args.get(name) else {
-//             return Err(BeaverRubyError::UnknownArg { arg_name: name.to_string(), function_name: self.function_name.to_string() }.into());
-//         };
-//
-//         if let Some(arg_name) = self.aliases.get(name) {
-//             return self.get(*arg_name);
-//         }
-//
-//         let Some(val) = val else {
-//             // Argument not set
-//             return Ok(None);
-//         };
-//
-//         Ok(Some(T::try_from(*val)?))
     }
 
     pub fn get_required<T: TryFrom<magnus::Value>>(&self, name: &str) -> Result<T, T::Error>

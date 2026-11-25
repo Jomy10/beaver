@@ -16,8 +16,8 @@ fn parse() -> Result<(), Box<dyn Error>> {
 
     let main_c = std::path::absolute("../examples/c-project/src/main.c")?.canonicalize().unwrap().into_string().unwrap();
 
-        let proj = bvr.get_project_by_name("MyProject");
-        let proj = check_ok!(proj);
+    let proj = bvr.get_project_by_name("MyProject");
+    let proj = check_ok!(proj);
 
     expect_struct!(proj,
         name() => "MyProject",

@@ -14,6 +14,7 @@ use utils::path::IntoUtf8PathBuf;
 
 use crate::BeaverError;
 use crate::cache::{Cache, Check};
+use crate::command::{Command, Commands};
 use crate::optimization_mode::OptimizationMode;
 use crate::project::Project;
 use crate::target::Target;
@@ -32,13 +33,13 @@ pub struct Beaver {
     build_dir: Utf8PathBuf,
     optimization_mode: OptimizationMode,
     pub(crate) debug: bool,
-    pub(crate) verbose: bool
+    pub(crate) verbose: bool,
+
+    commands: Commands,
 }
 
 impl Beaver {
-    // TODO: in ruby -> when build_dir called, then initialize beaver,
-    // otherwise init when needed with default build dir. Cannot change
-    // later
+    // Init //
     pub fn new(
         base_dir: impl IntoUtf8PathBuf,
         build_dir: impl AsRef<Utf8Path>,
@@ -78,9 +79,12 @@ impl Beaver {
             build_dir: objects_build_dir,
             optimization_mode: opt,
             debug,
-            verbose
+            verbose,
+            commands: Commands::new(),
         }))
     }
+
+    // Getters //
 
     pub fn optimization_mode(&self) -> OptimizationMode {
         self.optimization_mode
@@ -93,6 +97,12 @@ impl Beaver {
     pub fn color_enabled(&self) -> bool {
         self.color_enabled
     }
+
+    pub(crate) fn base_dir(&self) -> &Utf8Path {
+        &self.base_dir
+    }
+
+    // Targets & projects //
 
     pub fn get_target(&self, target: &str) -> Result<Arc<Target>, BeaverError> {
         let mut components = target.split(":");
@@ -136,12 +146,18 @@ impl Beaver {
 
     pub fn new_project(&self, name: impl Into<Cow<'static, str>>, base_dir: Utf8PathBuf) -> Arc<Project> {
         let name = name.into();
+        let build_dir = self.build_dir.join(name.as_ref());
+        return self.add_project(|id| Project::new_beaver(id, name, base_dir, build_dir));
+    }
+
+    fn add_project(&self, create: impl FnOnce(usize) -> Arc<Project>) -> Arc<Project> {
         let mut guard = self.projects.write();
         let id = guard.len();
-        let build_dir = self.build_dir.join(name.as_ref());
-        let proj = Arc::new(Project::new(id, name, base_dir, build_dir));
+        let proj = create(id);
         guard.push(proj.clone());
-        self.set_current_project(id);
+        if proj.is_mutable() {
+            self.set_current_project(id);
+        }
         return proj;
     }
 
@@ -151,22 +167,33 @@ impl Beaver {
 
     pub fn add_target(&self, target: Target) -> crate::Result<()> {
         self.get_current_project()?
+            .try_as_mutable()?
             .add_target(target);
         Ok(())
     }
 
+    // Commands //
+
+    pub fn add_cmd(&self, name: &str, cmd: Command) {
+        self.commands.add(name, cmd);
+    }
+
+    pub fn call_cmd(&self, name: &str) -> crate::Result<()> {
+        self.commands.call(name)
+    }
+
+    pub fn available_cmds(&self) -> impl Iterator<Item = String> {
+        self.commands.available()
+    }
+
+    pub fn default_cmd(&self) -> Option<String> {
+        self.available_cmds().next()
+    }
+
+    // Build / run //
+
     pub fn ninja_file(&self) -> Utf8PathBuf {
         self.build_dir.join("build.ninja")
-    }
-
-    pub(crate) fn base_dir(&self) -> &Utf8Path {
-        &self.base_dir
-    }
-
-    /// Finalize beaver configuration. After this call, no other config
-    /// changes should occur.
-    pub fn finalize(&self) -> crate::Result<()> {
-        self.write_ninja_file()
     }
 
     /// Run a target (if it is executable)
@@ -189,6 +216,14 @@ impl Beaver {
         }
 
         Ok(())
+    }
+
+    // Finalization & closure //
+
+    /// Finalize beaver configuration. After this call, no other config
+    /// changes should occur.
+    pub fn finalize(&self) -> crate::Result<()> {
+        self.write_ninja_file()
     }
 
     /// Should be called to stop beaver after everything has ran.

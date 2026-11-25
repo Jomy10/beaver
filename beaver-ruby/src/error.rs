@@ -1,48 +1,14 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::io;
-use std::sync::Arc;
+use std::process::ExitStatus;
 
 use beaver::BeaverError;
 use beaver::target::params::Language;
-use magnus::IntoValue;
 use magnus::value::ReprValue;
 
-use crate::{BeaverRubyContext, get_ctx_arc};
-
-pub struct SafeAccessRubyValue(magnus::value::Opaque<magnus::Value>, Arc<BeaverRubyContext>);
-
-unsafe impl Send for SafeAccessRubyValue {}
-
-impl std::fmt::Display for SafeAccessRubyValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let opaque = self.0;
-        let s: String = self.1.block_on(move || {
-            let ruby = magnus::Ruby::get().unwrap();
-            let obj = ruby.get_inner(opaque);
-            format!("{}{}", obj.to_string(), magnus_err_backtrace(&obj))
-        });
-        f.write_str(&s)
-    }
-}
-
-impl std::fmt::Debug for SafeAccessRubyValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let opaque = self.0;
-        let s: String = self.1.block_on(move || {
-            let ruby = magnus::Ruby::get().unwrap();
-            let obj = ruby.get_inner(opaque);
-            format!("{obj:?}")
-        });
-        f.write_str(&s)
-    }
-}
-
-impl SafeAccessRubyValue {
-    fn value(self) -> magnus::Value {
-        self.0.into_value_with(&magnus::Ruby::get().unwrap())
-    }
-}
+use crate::safe_access::SafeAccessRubyValue;
+use crate::{get_ctx_arc};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BeaverRubyError {
@@ -58,9 +24,9 @@ pub enum BeaverRubyError {
     #[error(transparent)]
     RubyUnavailable(#[from] magnus::error::RubyUnavailableError),
     #[error("{0}")]
-    MagnusError(SafeAccessRubyValue),
+    MagnusError(SafeAccessRubyError),
 
-    // Args
+    // Function args
     #[error("Unknown argument {arg_name} for {function_name}")]
     UnknownArg {
         arg_name: String,
@@ -95,6 +61,32 @@ pub enum BeaverRubyError {
     #[error("Failed to parse URL from {0}: {1}")]
     UrlParseError(String, url::ParseError),
 
+    // Arguments
+    #[error("Argument {0} was passed as an option")]
+    ArgPassedAsOption(String),
+    #[error("Argument {0} value was consumed")]
+    ConsumedArgumentValue(String),
+    #[error("Cannot use {0} as a short name for `arg`. Short names should be a single character.")]
+    InvalidShortName(String),
+    #[error("Couldn't convert argument value {value} of argument {arg} to {expected_type}: {error}")]
+    ArgParseError {
+        arg: String,
+        value: String,
+        expected_type: &'static str,
+        error: Box<dyn std::error::Error + Send + Sync>
+    },
+
+    // SplitArgs
+    #[error("'{0}' are not valid shell arguments")]
+    ErroneousSplitArgsInput(String),
+
+    // Sh
+    #[error("Could not find {0} in PATH")]
+    NotACommand(String),
+
+    #[error("`sh` exited with non-zero exit code ({0})")]
+    ShExitFailure(ExitStatus),
+
     #[error("Ruby thread panicked: {0}")]
     Panic(String),
 }
@@ -114,7 +106,33 @@ impl BeaverRubyError {
 impl From<magnus::Error> for BeaverRubyError {
     fn from(err: magnus::Error) -> Self {
         let val = err.value().expect("found jump as magnus::Error");
-        BeaverRubyError::MagnusError(SafeAccessRubyValue(magnus::value::Opaque::from(val), get_ctx_arc()))
+        BeaverRubyError::MagnusError(SafeAccessRubyError(SafeAccessRubyValue(magnus::value::Opaque::from(val), get_ctx_arc())))
+    }
+}
+
+pub struct SafeAccessRubyError(SafeAccessRubyValue);
+
+impl std::fmt::Display for SafeAccessRubyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let opaque = self.0.0;
+        let s: String = self.0.1.block_on(move || {
+            let ruby = magnus::Ruby::get().unwrap();
+            let obj = ruby.get_inner(opaque);
+            format!("{}{}", obj.to_string(), magnus_err_backtrace(&obj))
+        });
+        f.write_str(&s)
+    }
+}
+
+impl std::fmt::Debug for SafeAccessRubyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let opaque = self.0.0;
+        let s: String = self.0.1.block_on(move || {
+            let ruby = magnus::Ruby::get().unwrap();
+            let obj = ruby.get_inner(opaque);
+            format!("{obj:?}")
+        });
+        f.write_str(&s)
     }
 }
 
@@ -135,7 +153,7 @@ impl From<BeaverRubyError> for magnus::Error {
     fn from(value: BeaverRubyError) -> magnus::Error {
         let ruby = magnus::Ruby::get().unwrap();
         match value {
-            BeaverRubyError::MagnusError(error) => magnus::Error::from(magnus::Exception::from_value(error.value()).unwrap()),
+            BeaverRubyError::MagnusError(error) => magnus::Error::from(magnus::Exception::from_value(error.0.into_value()).unwrap()),
             BeaverRubyError::UnknownArg{ arg_name:_, function_name:_ }
                 | BeaverRubyError::RequiredArgNotPresent{ arg_name:_, function_name:_ }
                 | BeaverRubyError::DuplicateArg(_) =>

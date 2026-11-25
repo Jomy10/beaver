@@ -31,6 +31,8 @@ pub enum BeaverError {
     },
     #[error("Cannot convert empty string to target")]
     EmptyTargetString,
+    #[error("Project {0} is not owned by beaver and cannot be mutated")]
+    ProjectNotMutable(Cow<'static, str>),
 
     // Target checks
     #[error("Target {target} ({qualified_name}) is not a library and cannot be linked against")]
@@ -129,6 +131,14 @@ pub enum BeaverError {
     CouldntDetectCxxStdLib(Cow<'static, str>),
     #[error("Couldn't detect cc version: {0}")]
     CouldntDetectCCVersion(Cow<'static, str>),
+
+    // Commands
+    #[error("No command called {0}")]
+    NoCommand(String),
+    #[error("Cannot call command twice (calling {0})")]
+    CommandAlreadyCalled(String),
+    #[error("Error executing command {0}: {1}")]
+    CommandError(String, Box<dyn std::error::Error + Send + Sync>),
 
     #[error(transparent)]
     Arc(#[from] Arc<BeaverError>),

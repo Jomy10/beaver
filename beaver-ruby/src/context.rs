@@ -1,9 +1,10 @@
+use std::cell::RefCell;
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak, mpsc, oneshot};
-use std::thread::{JoinHandle, ThreadId};
+use std::thread::{JoinHandle, Thread, ThreadId};
 
 use beaver::{Beaver, BeaverError};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -13,7 +14,7 @@ use crate::{BeaverRubyError, ruby_lib};
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 type JobSender = mpsc::Sender<Job>;
-type BvrInit = Arc<Box<dyn Fn(Option<&Utf8Path>) -> Result<Arc<Beaver>, BeaverError>>>;
+type BvrInit = Arc<Box<dyn Fn(Option<&Utf8Path>) -> Result<Arc<Beaver>, BeaverError> + Send + Sync>>;
 
 pub struct BeaverRubyContext {
     build_dir: OnceLock<Utf8PathBuf>,
@@ -21,6 +22,7 @@ pub struct BeaverRubyContext {
     ruby_thread: Option<JoinHandle<()>>,
     ruby_thread_id: ThreadId,
     work_tx: Option<JobSender>,
+    args: RefCell<Vec<Option<String>>>,
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -52,7 +54,7 @@ pub fn get_ctx_maybe_closed<'a>() -> Option<&'a BeaverRubyContext> {
 
 impl BeaverRubyContext {
     /// initialize ruby
-    pub fn new(get_or_init_bvr: BvrInit) -> Result<Arc<BeaverRubyContext>, BeaverRubyError> {
+    pub fn new(get_or_init_bvr: BvrInit, args: impl Iterator<Item = String>) -> Result<Arc<BeaverRubyContext>, BeaverRubyError> {
         if INITIALIZED
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
@@ -99,7 +101,8 @@ impl BeaverRubyContext {
             get_or_init_bvr,
             ruby_thread: Some(worker),
             ruby_thread_id: thread_id,
-            work_tx: Some(tx)
+            work_tx: Some(tx),
+            args: RefCell::new(args.map(Some).collect())
         });
 
         unsafe {
@@ -109,15 +112,37 @@ impl BeaverRubyContext {
         return Ok(ctx);
     }
 
-    pub fn close(&mut self) -> Result<(), BeaverRubyError> {
+    pub fn close(&mut self) -> Result<JoinHandle<()>, BeaverRubyError> {
         let tx = self.work_tx.take().unwrap();
         let handle = self.ruby_thread.take().unwrap();
         drop(tx);
-        handle.join().map_err(|err| BeaverRubyError::panic(err))
+        Ok(handle)
+        // handle.join().map_err(|err| BeaverRubyError::panic(err))
     }
 
-    fn work_tx(&self) -> &JobSender {
+    pub(crate) fn work_tx(&self) -> &JobSender {
         unsafe { self.work_tx.as_ref().unwrap_unchecked() }
+    }
+
+    pub(crate) fn thread_id(&self) -> ThreadId {
+        self.ruby_thread_id
+    }
+
+    pub fn block_on_thread<F, R>(
+        job_sender: &JobSender,
+        thread_id: ThreadId,
+        work: F
+    ) -> R
+        where F: FnOnce() -> R + Send + 'static,
+              R: Send + 'static
+    {
+        if thread_id == std::thread::current().id() {
+            work()
+        } else {
+            let (tx, rx) = oneshot::channel::<R>();
+            job_sender.send(Box::new(move || _ = tx.send(work()))).unwrap();
+            return rx.recv().unwrap();
+        }
     }
 
     /// Execute the function on the ruby thread
@@ -150,9 +175,17 @@ impl BeaverRubyContext {
             ruby.require(file_path)?;
 
             Ok::<(), BeaverRubyError>(())
-        })?;
+        })
+    }
 
-        Ok(())
+    pub fn execute(&self, code: String) -> Result<(), BeaverRubyError> {
+        get_ctx().block_on(move || {
+            let ruby = magnus::Ruby::get()?;
+
+            ruby.eval::<magnus::Value>(&code)?;
+
+            Ok::<(), BeaverRubyError>(())
+        })
     }
 
     pub(crate) fn set_build_dir(&self, path: Utf8PathBuf) {
@@ -170,10 +203,14 @@ impl BeaverRubyContext {
     pub(crate) fn weak_beaver(&self) -> Result<Weak<Beaver>, BeaverError> {
         self.beaver().map(|bvr| Arc::downgrade(&bvr))
     }
+
+    pub(crate) fn args(&self) -> &RefCell<Vec<Option<String>>> {
+        &self.args
+    }
 }
 
 /// This is terribly unsafe. After this call, ruby may not be called again
-pub unsafe fn close(rb: Arc<BeaverRubyContext>) -> Result<(), BeaverRubyError> {
+pub unsafe fn close(rb: Arc<BeaverRubyContext>) -> Result<JoinHandle<()>, BeaverRubyError> {
     let rb: *const BeaverRubyContext = &*rb.as_ref();
     unsafe { (*rb.cast_mut()).close() }
 }

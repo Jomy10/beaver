@@ -13,5 +13,6 @@ pub mod str;
 pub mod flags;
 pub mod fs;
 pub mod path;
+pub mod sync;
 moduse!(which);
 moduse!(unsafe_sendable);

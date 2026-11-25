@@ -9,7 +9,6 @@ pub mod cache;
 pub(crate) mod triple;
 pub(crate) mod path;
 // pub(crate) mod _clean_list;
-pub(crate) mod sync;
 pub(crate) mod lazy;
 pub mod phase_hook;
 pub mod command;
