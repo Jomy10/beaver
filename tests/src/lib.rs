@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::fmt::Write;
 use std::io::Read;
 use std::path::{Path, PathBuf};

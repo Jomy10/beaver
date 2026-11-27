@@ -272,6 +272,42 @@ impl Into<beaver::target::params::Language> for Language {
     }
 }
 
+pub struct Iter<T, O>(magnus::Enumerator, PhantomData<T>, PhantomData<O>);
+
+impl <T, O> TryFrom<magnus::Value> for Iter<T, O>
+    where T: TryFrom<magnus::Value>,
+            T::Error: Into<BeaverRubyError>,
+            O: TryFrom<T>,
+            <O as TryFrom<T>>::Error: Into<BeaverRubyError>
+{
+    type Error = BeaverRubyError;
+
+    fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
+        if value.respond_to("to_enum", false)? {
+            let iter = magnus::Enumerator::from_value(value.funcall("to_enum", ())?).unwrap();
+            Ok(Iter(iter, PhantomData::default(), PhantomData::default()))
+            // convert_iter(iter)
+        } else {
+            Err(BeaverRubyError::TryFromError(value.inspect(), "Enumerator".into()))
+        }
+    }
+}
+
+impl<T, O> IntoIterator for Iter<T, O>
+    where T: TryFrom<magnus::Value>,
+        T::Error: Into<BeaverRubyError>,
+        O: TryFrom<T>,
+        <O as TryFrom<T>>::Error: Into<BeaverRubyError>
+{
+    type Item = Result<O, BeaverRubyError>;
+
+    type IntoIter = ConvertIter<T, O, BeaverRubyError, magnus::Enumerator>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        convert_iter(self.0.into_iter())
+    }
+}
+
 pub struct Array<T, O>(Vec<O>, PhantomData<T>);
 
 impl<T, O> TryFrom<magnus::Value> for Array<T, O>
@@ -284,18 +320,53 @@ impl<T, O> TryFrom<magnus::Value> for Array<T, O>
 
     fn try_from(value: magnus::Value) -> Result<Self, Self::Error> {
         let Some(arr) = magnus::RArray::from_value(value) else {
-            return Err(BeaverRubyError::TryFromError(value.inspect(), "Array".into()));
+            if value.respond_to("to_enum", false)? {
+                return Iter::<T, O>::try_from(value)?
+                    .into_iter()
+                    .collect::<Result<Vec<O>, BeaverRubyError>>()
+                    .map(|v| Array(v, PhantomData::default()));
+            } else {
+                return Err(BeaverRubyError::TryFromError(value.inspect(), "Array".into()));
+            }
         };
 
-        arr.into_iter()
-            .map(|v| T::try_from(v))
-            .map(|res| res
-                .map_err(|err| Into::<BeaverRubyError>::into(err))
-                .and_then(|t| O::try_from(t).map_err(Into::<BeaverRubyError>::into))
-            )
-            .collect::<Result<Vec<O>, Self::Error>>()
+        collect_arr(arr.into_iter())
             .map(|v| Array(v, PhantomData::default()))
     }
+}
+
+fn collect_arr<T, O, E>(iter: impl Iterator<Item = magnus::Value>) -> Result<Vec<O>, E>
+    where T: TryFrom<magnus::Value>,
+          T::Error: Into<E>,
+          O: TryFrom<T>,
+          <O as TryFrom<T>>::Error: Into<E>,
+          E: From<magnus::Error>
+{
+    convert_iter(iter.map(|v| Ok(v))).collect::<Result<Vec<O>, E>>()
+}
+
+type ConvertIter<T, O, E, I> = std::iter::Map<
+    std::iter::Map<I, fn(Result<magnus::Value, magnus::Error>) -> Result<T, E>>,
+    fn(Result<T, E>) -> Result<O, E>
+>;
+
+fn convert_iter<T, O, E, I>(iter: I) ->  ConvertIter<T, O, E, I>
+    where I: Iterator<Item = Result<magnus::Value, magnus::Error>>,
+          T: TryFrom<magnus::Value>,
+          T::Error: Into<E>,
+          O: TryFrom<T>,
+          <O as TryFrom<T>>::Error: Into<E>,
+          E: From<magnus::Error>
+{ // impl Iterator<Item = Result<O, E>>
+    let t_from: fn(Result<magnus::Value, magnus::Error>) -> Result<T, E> = |res| {
+        res.map_err(Into::into)
+            .and_then(|val| T::try_from(val).map_err(Into::into))
+    };
+    let m: fn(Result<T, E>) -> Result<O, E> = |res| {
+        res.map_err(Into::<E>::into)
+            .and_then(|t| O::try_from(t).map_err(Into::<E>::into))
+    };
+    iter.map(t_from).map(m)
 }
 
 impl<T, O> Into<Vec<O>> for Array<T, O> {

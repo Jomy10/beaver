@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,12 +12,12 @@ use utils::sync::OnceTake;
 
 use crate::backend::{ninja, rules};
 use crate::platform::dynlib_linker_flags_for_os;
-use crate::target::flag_writer::FlagWriter;
+use crate::target::flag_writer::{FlagWriter, StringFlagWriter};
 use crate::tools::target_triple;
 use crate::{BeaverError, target, tools};
 use crate::project::Project;
 use crate::target::params::{ArtifactType, CObjectType, CStd, CflagsAndHeaders, CxxStd, ExecutableArtifactType, Flags, Language, LibraryArtifactType, Version};
-use crate::target::{Dependency, FragmentFn, Target, TargetArtifact, TargetDetail, TargetType, check_language};
+use crate::target::{Dependency, FragmentFn, Target, TargetArtifactData, TargetDetail, TargetType, check_language};
 
 // C TARGET //
 impl Target {
@@ -62,6 +62,11 @@ impl Target {
             .collect();
 
         let build_dir = project.build_dir().join(name.as_ref());
+        let artifact_dir = build_dir.join("artifacts");
+        let artifacts = artifacts.into_iter().map(|a| Ok((a, TargetArtifactData {
+            ninja_name: Arc::new(format!("{ninja_name}:{a}")),
+            path: artifact_dir.join(a.file_name(&name)?)
+        }))).collect::<crate::Result<Vec<(ArtifactType, TargetArtifactData)>>>()?;
 
         Ok(Target {
             id: None,
@@ -86,10 +91,7 @@ impl Target {
 
                 })
             },
-            artifacts: artifacts.into_iter().map(|a| TargetArtifact {
-                ty: a,
-                ninja_name: Arc::new(format!("{ninja_name}:{a}"))
-            }).collect(),
+            artifacts: HashMap::from_iter(artifacts.into_iter()),
             dependencies,
             ninja_fragment: OnceTake::new(Self::c_ninja_fragment_fn(
                 language,
@@ -98,9 +100,10 @@ impl Target {
                 min_c_std, min_cxx_std,
                 objc_arc
             )),
-            ninja_name,
-            artifact_dir: build_dir.join("artifacts"),
-            build_dir,
+            ninja_name: Arc::new(ninja_name),
+            // artifact_dir: ,
+            build_dir: Some(build_dir),
+            socket_callback: None,
         })
     }
 
@@ -141,8 +144,8 @@ impl Target {
             // Build statements //
             let sources = sources(project_base_path.as_std_path())?;
 
-            let mut cflags = FlagWriter::new();
-            let mut linker_flags = FlagWriter::new();
+            let mut cflags = StringFlagWriter::new();
+            let mut linker_flags = StringFlagWriter::new();
 
             // 1. target's flags
             cflags.extend(target_cflags.iter());
@@ -238,8 +241,8 @@ impl Target {
                 (Boas::Arc(Arc::new(linker_flags.into_string())), None)
             };
 
-            let object_file_dir = this.object_dir();
-            let artifact_file_dir = this.artifact_dir();
+            let object_file_dir = this.default_object_dir();
+            // let artifact_file_dir = this.artifact_dir();
 
             let mut objects = Vec::with_capacity(2);
             if has_dynamic { objects.push(CObjectType::Dynamic); }
@@ -270,22 +273,25 @@ impl Target {
             }).collect::<Vec<_>>();
 
             let artifact_implicit_dependencies = BoaVec::Arc(Arc::new(artifact_implicit_dependencies));
-            let artifacts = this.artifacts().map(|artifact| {
+            let artifacts = this.artifacts.iter().map(|(artifact, data)| {
                 let objty = artifact.object_type();
                 let objects_dep = objty.and_then(|objty| objects.iter().find_map(|(o, objs)| if *o == objty { Some(objs) } else { None }));
                 assert!((objty.is_none() && objects_dep.is_none()) || (objty.is_some() && objects_dep.is_some()));
 
                 this.c_register_artifact(
-                    artifact,
+                    *artifact,
                     objects_dep,
                     artifact_implicit_dependencies.clone(),
                     if objty == Some(CObjectType::Dynamic) { dynlib_linker_flags.as_ref().unwrap().clone() } else { linker_flags.clone() },
-                    &artifact_file_dir,
+                    &data.path,
+                    data.ninja_name.clone(),
                     link_rule.name.clone(),
                     ar_rule.name.clone(),
                     jslib_rule_name.clone(),
                     &mut builds
-                )
+                )?;
+
+                Ok(Boas::Arc(data.ninja_name.clone()))
             }).collect::<crate::Result<Vec<_>>>()?;
 
             builds.push(ninja::BuildStmt::phony(this.ninja_name.clone().into(), artifacts.into()));
@@ -354,13 +360,14 @@ impl Target {
         inputs: Option<&BoaVec<'a, BoasStr<'a>>>,
         implicit_dependencies: BoaVec<'a, BoasStr<'a>>,
         linker_flags: BoasStr<'a>,
-        artifact_file_dir: &Utf8Path,
+        artifact_file_path: &Utf8Path,
+        artifact_ninja_name: Arc<String>,
         link_rule: BoasStr<'static>,
         ar_rule: BoasStr<'static>,
         jslib_rule: Option<BoasStr<'static>>,
         builds: &mut Vec<ninja::BuildStmt<'a>>
-    ) -> crate::Result<BoasStr<'a>> {
-        let artifact_file: BoasStr = Boas::Arc(Arc::new(artifact_file_dir.join(artifact.file_name(self.name.as_ref())?).into_string()));
+    ) -> crate::Result<()> {
+        let artifact_file: BoasStr = Boas::Arc(Arc::new(artifact_file_path.to_string()));
         match artifact {
             ArtifactType::Library(LibraryArtifactType::Dynlib) => builds.push(ninja::BuildStmt {
                 rule: link_rule.clone(),
@@ -407,10 +414,10 @@ impl Target {
             _ => unreachable!()
         }
 
-        let artifact_step: BoasStr = Boas::Arc(Arc::new(format!("{}:{}", self.ninja_name, artifact.as_str())));
+        // let artifact_step: BoasStr = Boas::Arc(Arc::new(format!("{}:{}", self.ninja_name, artifact.as_str())));
 
-        builds.push(ninja::BuildStmt::phony(artifact_step.clone(), vec![artifact_file].into()));
+        builds.push(ninja::BuildStmt::phony(artifact_ninja_name.into(), vec![artifact_file].into()));
 
-        return Ok(artifact_step);
+        Ok(())
     }
 }

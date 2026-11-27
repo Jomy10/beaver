@@ -90,3 +90,14 @@ pub static AR: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
         ..Default::default()
     }
 });
+
+pub static CALLBACK: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "callback".into(),
+        command: "$beaver --internal callback target $name".into(),
+        description: Some("build $name".into()),
+        deps: None,
+        depfile: None,
+        pool: Some("callback".into()),
+    }
+});

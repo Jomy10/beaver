@@ -19,8 +19,7 @@ fn output() -> Result<(), Box<dyn Error>> {
     dbg!("{}", tree(&base_dir));
     dbg!("{}", std::fs::read_to_string(&bvr.ninja_file())?);
     res?;
-    let artifact_file = target.artifact_dir()
-        .join(ExecutableArtifactType::Executable.file_name(target.name())?);
+    let artifact_file = target.artifact_path(ExecutableArtifactType::Executable.into()).unwrap();
 
     let output = Command::new(std::path::absolute(artifact_file)?)
         .stdout(Stdio::piped())

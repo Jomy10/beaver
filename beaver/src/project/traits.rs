@@ -44,5 +44,5 @@ pub trait ProjectDetail {
 }
 
 pub trait MutableProjectDetail {
-    fn add_target(&self, target: Target);
+    fn add_target(&self, target: Target) -> Arc<Target>;
 }

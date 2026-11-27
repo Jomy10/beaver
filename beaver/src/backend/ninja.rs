@@ -10,9 +10,10 @@ use crate::BeaverError;
 
 #[derive(Default, Debug)]
 pub struct Writer<'a> {
-    // vars: HashMap<Cow<'static, str>, Cow<'static, str>>,
+    vars: Vec<(BoasStr<'a>, BoasStr<'a>)>,
     rules: HashMap<BoasStr<'a>, Rule<'a>>,
     builds: Vec<BuildStmt<'a>>,
+    pools: Vec<Pool<'a>>,
     defaults: Vec<BoasStr<'a>>,
 }
 
@@ -44,6 +45,12 @@ pub struct BuildStmt<'a> {
     /// `|| a b`
     pub order_only: &'a [BoasStr<'a>],
     pub vars: BoaVec<'a, (BoasStr<'a>, BoasStr<'a>)>,
+}
+
+#[derive(Default, Debug)]
+pub struct Pool<'a> {
+    pub name: BoasStr<'a>,
+    pub depth: u32
 }
 
 impl<'a> BuildStmt<'a> {
@@ -78,6 +85,15 @@ impl<'a> Writer<'a> {
         self.builds.push(stmt);
     }
 
+    pub fn add_pool(&mut self, pool: Pool<'a>) {
+        self.pools.push(pool);
+    }
+
+    #[allow(unused)]
+    pub fn add_var(&mut self, name: BoasStr<'a>, value: BoasStr<'a>) {
+        self.vars.push((name, value));
+    }
+
     pub fn merge(&mut self, mut frag: Fragment<'a>) {
         for rule in frag.rules.drain(..) {
             if !self.rules.contains_key(&rule.name) {
@@ -110,6 +126,21 @@ impl<'a> Writer<'a> {
 
     fn write_file(&self, writer: &mut io::BufWriter<fs::File>) -> Result<(), io::Error> {
         writer.write("ninja_required_version = 1.10\n\n".as_bytes())?;
+
+        for (name, value) in &self.vars {
+            writer.write(name.as_bytes())?;
+            writer.write(b" = ")?;
+            writer.write(value.as_bytes())?;
+            writer.write(b"\n")?;
+        }
+
+        for pool in &self.pools {
+            writer.write(b"pool ")?;
+            writer.write(pool.name.as_bytes())?;
+            writer.write(b"\n  depth = ")?;
+            writer.write(pool.depth.to_string().as_bytes())?;
+            writer.write(b"\n")?;
+        }
 
         for (_, rule) in &self.rules {
             writer.write(b"rule ")?;

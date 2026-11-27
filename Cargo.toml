@@ -8,7 +8,7 @@ members = [
     "beaver-cli",
 
     "utils",
-    "program-communicator",
+    "socket-listener",
     "spm-manifest",
     "pkgconfig-parser",
 

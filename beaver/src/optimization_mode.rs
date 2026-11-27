@@ -55,7 +55,7 @@ impl OptimizationMode {
 //             Release => linker_flags_release.as_slice()
 //         }
 //     }
-    pub fn cflags(&self, cc_version: &CCVersion, out: &mut FlagWriter) {
+    pub fn cflags(&self, cc_version: &CCVersion, out: &mut impl FlagWriter) {
         match self {
             Debug => {
                 out.extend_from_slice(&["-g", "-O0", "-DDEBUG"]);
@@ -71,7 +71,7 @@ impl OptimizationMode {
         }
     }
 
-    pub fn linker_flags(&self, cc_version: &CCVersion, out: &mut FlagWriter) {
+    pub fn linker_flags(&self, cc_version: &CCVersion, out: &mut impl FlagWriter) {
         match self {
             Debug => out.extend_from_slice(&["-g", "-O0"]),
             Release => {

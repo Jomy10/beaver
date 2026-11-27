@@ -2,7 +2,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use beaver::target::Target;
-use beaver::target::flag_writer::FlagWriter;
+use beaver::target::flag_writer::VecFlagWriter;
 use beaver::target::params::Language;
 use integration_tests::{AssertIn, check_ok, default_beaver, expect_struct, expect_target, init_log};
 
@@ -30,8 +30,8 @@ fn parse_objc() -> Result<(), Box<dyn Error>> {
 
     let framework = &target.direct_dependencies()[0];
     let framework = framework.resolved()?;
-    let mut cflags = FlagWriter::new();
-    let mut linker_flags = FlagWriter::new();
+    let mut cflags = VecFlagWriter::new();
+    let mut linker_flags = VecFlagWriter::new();
     let mut artifact_implicit_dependencies = Vec::new();
     let mut object_implicit_dependencies = Vec::new();
     let mut artifact_input_files = Vec::new();
@@ -40,7 +40,7 @@ fn parse_objc() -> Result<(), Box<dyn Error>> {
     let mut language = None;
     framework.link_against_flags(&mut cflags, &mut linker_flags, &mut artifact_implicit_dependencies, &mut object_implicit_dependencies, &mut artifact_input_files, &mut min_cstd, &mut min_cxxstd, &mut language)?;
 
-    assert_eq!(linker_flags.as_str().trim(), "\"-framework\" \"Foundation\"");
+    assert_eq!(linker_flags.as_slice(), &["-framework", "Foundation"]);
 
     unsafe { beaver_frontend::close(bvr, rb)?; }
 

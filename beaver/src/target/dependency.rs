@@ -230,7 +230,7 @@ impl DependencyData {
                 };
 
                 let target = project.get_target_by_name(&target)?;
-                let artifact = artifact.or_else(|| target.default_artifact().map(|a| a.ty.as_library().unwrap()));
+                let artifact = artifact.or_else(|| target.default_artifact().map(|a| a.as_library().unwrap()));
                 let Some(artifact) = artifact else {
                     return Err(BeaverError::NoArtifactsInTarget(target.name.to_string()));
                 };
@@ -367,8 +367,8 @@ impl DependencyResolved {
     /// Does not include the dependency's dependencies
     pub fn link_against_flags(
         &self,
-        cflags: &mut FlagWriter,
-        linker_flags: &mut FlagWriter,
+        cflags: &mut impl FlagWriter,
+        linker_flags: &mut impl FlagWriter,
         artifact_implicit_dependencies: &mut Vec<BoasStr<'_>>,
         // e.g. when generating headers
         _object_implicit_dependencies: &mut Vec<BoasStr<'_>>,
@@ -382,8 +382,8 @@ impl DependencyResolved {
         match self {
             DependencyResolved::Target(target, artifact) => {
                 let lib = target.as_lib().unwrap();
-                cflags.extend(lib.cflags.iter());
-                linker_flags.extend(lib.linker_flags.iter());
+                cflags.extend(lib.cflags.iter_flags());
+                linker_flags.extend(lib.linker_flags.iter_flags());
 
                 target.link_against_flags(*artifact, linker_flags, artifact_implicit_dependencies, artifact_input_files)?;
 

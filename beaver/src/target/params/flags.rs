@@ -18,18 +18,24 @@ impl Flags {
 }
 
 pub(crate) trait IntoPublicFlags: Send + Sync {
-    fn iter<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a>;
+    fn iter_flags<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a>;
 }
 
 impl IntoPublicFlags for Flags {
-    fn iter<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+    fn iter_flags<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
         Box::new(self.public.iter().map(|s| s.as_str()))
     }
 }
 
-impl IntoPublicFlags for Arc<Flags> {
-    fn iter<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
-        IntoPublicFlags::iter(&**self)
+impl<T> IntoPublicFlags for Arc<T> where T: IntoPublicFlags {
+    fn iter_flags<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        IntoPublicFlags::iter_flags(&**self)
+    }
+}
+
+impl IntoPublicFlags for Vec<String> {
+    fn iter_flags<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        Box::new(self.iter().map(|s| s.as_str()))
     }
 }
 
@@ -39,7 +45,7 @@ pub(crate) struct CflagsAndHeaders {
 }
 
 impl IntoPublicFlags for CflagsAndHeaders {
-    fn iter<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+    fn iter_flags<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
         Box::new(self.cflags.public.iter().map(|s| s.as_str())
             .chain(self.headers.iter().map(|s| s.as_str()))
         )

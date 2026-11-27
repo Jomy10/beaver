@@ -34,19 +34,19 @@ impl Check {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn objc_cflags(&self, writer: &mut FlagWriter) -> crate::Result<()> {
+    pub fn objc_cflags(&self, writer: &mut impl FlagWriter) -> crate::Result<()> {
         writer.write_flag("-fmodules");
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
-    pub fn objc_linker_flags(&self, writer: &mut FlagWriter) -> crate::Result<()> {
+    pub fn objc_linker_flags(&self, writer: &mut impl FlagWriter) -> crate::Result<()> {
         writer.write_flag("-lobjc");
         Ok(())
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn objc_cflags(&self, writer: &mut FlagWriter) -> crate::Result<()> {
+    pub fn objc_cflags(&self, writer: &mut impl FlagWriter) -> crate::Result<()> {
         use crate::tools;
 
         let cflags = self.cache.get_or_probe(tools::GNUSTEP_CONFIG.get(), "cflags", || {
@@ -71,7 +71,7 @@ impl Check {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn objc_linker_flags(&self, writer: &mut FlagWriter) -> crate::Result<()> {
+    pub fn objc_linker_flags(&self, writer: &mut impl FlagWriter) -> crate::Result<()> {
         use crate::tools;
 
         let cflags = self.cache.get_or_probe(tools::GNUSTEP_CONFIG.get(), "cflags", || {

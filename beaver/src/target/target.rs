@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -18,10 +18,12 @@ use crate::target::params::{ArtifactType, Language, LibraryArtifactType, Version
 pub type FragmentFn = Box<dyn for<'a> FnOnce(&'a Beaver, &'a Target, &'a Utf8Path) -> crate::Result<ninja::Fragment<'a>> + Send>;
 
 #[derive(Debug)]
-pub struct TargetArtifact {
-    pub(crate) ty: ArtifactType,
+pub struct TargetArtifactData {
     pub(crate) ninja_name: Arc<String>,
+    pub(crate) path: Utf8PathBuf
 }
+
+pub type SocketCallback = Box<dyn Fn() -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + Sync + 'static>;
 
 pub struct Target {
     pub(crate) id: Option<usize>,
@@ -33,12 +35,13 @@ pub struct Target {
     pub(crate) license: Option<Vec<String>>,
     pub(crate) language: Option<Language>,
     pub(crate) detail: TargetDetail,
-    pub(crate) artifacts: Vec<TargetArtifact>,
+    pub(crate) artifacts: HashMap<ArtifactType, TargetArtifactData>,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) ninja_fragment: OnceTake<FragmentFn>,
-    pub(crate) ninja_name: String,
-    pub(crate) artifact_dir: Utf8PathBuf,
-    pub(crate) build_dir: Utf8PathBuf,
+    pub(crate) ninja_name: Arc<String>,
+    // pub(crate) artifact_dir: Utf8PathBuf,
+    pub(crate) build_dir: Option<Utf8PathBuf>,
+    pub(crate) socket_callback: Option<SocketCallback>
 }
 
 impl Target {
@@ -69,6 +72,18 @@ impl Target {
     pub fn description(&self) -> Option<&str> {
         self.description.as_ref().map(|s| s.as_str())
     }
+
+    pub fn requires_unix_socket(&self) -> bool {
+        self.socket_callback.is_some()
+    }
+
+    pub fn call_callback(&self) -> crate::Result<()> {
+        let Some(cb) = &self.socket_callback else {
+            panic!("No callback defined for {} (bug)", self.name);
+        };
+
+        cb().map_err(|err| BeaverError::SocketCallbackError(self.name.to_string(), err))
+    }
 }
 
 impl Target {
@@ -87,12 +102,17 @@ impl Target {
         Ok(())
     }
 
-    pub fn artifacts<'a>(&'a self) -> impl Iterator<Item = ArtifactType> {
-        self.artifacts.iter().map(|a| a.ty)
+    pub fn artifacts(&self) -> impl Iterator<Item = ArtifactType> {
+        self.artifacts.keys().cloned()
         // match &self.detail {
         //     TargetDetail::Library(lib) => Box::new(lib.artifacts.iter().map(|v| ArtifactType::Library(*v))),
         //     TargetDetail::Executable(exe) => Box::new(exe.artifacts.iter().map(|v| ArtifactType::Executable(*v))),
         // }
+    }
+
+    pub fn artifacts_and_paths<'a>(&'a self) -> impl Iterator<Item = (ArtifactType, &'a Utf8Path)> {
+        self.artifacts.iter()
+            .map(|(a, d)| (a.clone(), d.path.as_path()))
     }
 }
 
@@ -102,40 +122,45 @@ impl Target {
     /// Does not contain the general linker flags or dependencies.
     pub(crate) fn link_against_flags(&self,
         artifact: LibraryArtifactType,
-        linker_flags: &mut FlagWriter,
+        linker_flags: &mut impl FlagWriter,
         // the artifact of the dependant should have these as implicit dependencies
         add_artifact_implicit_dependencies: &mut Vec<BoasStr<'_>>,
         add_input_files: &mut Vec<BoasStr<'_>>,
     ) -> crate::Result<()> {
         if !self.detail.is_lib() {
-            return Err(BeaverError::NotALibrary { target: self.name.clone(), qualified_name: self.ninja_name.clone() });
+            return Err(BeaverError::NotALibrary { target: self.name.clone(), qualified_name: self.ninja_name.to_string() });
         }
 
-        if self.artifacts.iter().find(|a| a.ty == ArtifactType::Library(artifact)).is_none() {
+        let Some(data) = self.artifacts.iter()
+            .find(|(a, _)| **a == ArtifactType::Library(artifact))
+            .map(|(_, d)| d)
+        else {
             return Err(BeaverError::TargetDoesNotHaveArtifact{
                 got: ArtifactType::Library(artifact),
                 target: self.name.to_string()
             });
-        }
+        };
 
-        let outdir = self.artifact_dir();
-        let outfile = outdir.join(artifact.file_name(&self.name)?);
+        // let outdir = self.artifact_dir();
+        // let outfile = outdir.join(artifact.file_name(&self.name)?);
+        let outfile = &data.path;
+        let outdir = outfile.parent().unwrap();
 
         use crate::target::params::LibraryArtifactType::*;
         match artifact {
             Dynlib => {
                 linker_flags.write_flag(format!("-L{}", outdir));
                 linker_flags.write_flag(format!("-l{}", self.name));
-                add_artifact_implicit_dependencies.push(outfile.into_string().into());
+                add_artifact_implicit_dependencies.push(outfile.to_string().into());
             },
             Staticlib => {
-                add_input_files.push(outfile.into_string().into());
+                add_input_files.push(outfile.to_string().into());
             },
             Framework => {
                 linker_flags.write_flag(format!("-F{}", outdir));
                 linker_flags.write_flag("-framework");
                 linker_flags.write_flag(&self.name);
-                add_artifact_implicit_dependencies.push(outfile.into_string().into());
+                add_artifact_implicit_dependencies.push(outfile.to_string().into());
             }
             _ => todo!()
         }
@@ -143,28 +168,35 @@ impl Target {
         Ok(())
     }
 
-    /// The directory in which the artifacts are stored
-    pub fn artifact_dir(&self) -> &Utf8Path {
-        // Stored bc reused multiple times
-        &self.artifact_dir
-    }
+    // /// The directory in which the artifacts are stored
+    // pub fn artifact_dir(&self) -> &Utf8Path {
+    //     // Stored bc reused multiple times
+    //     &self.artifact_dir
+    // }
 
     // Only used once
-    pub(crate) fn object_dir(&self) -> Utf8PathBuf {
-        self.build_dir.join("objects")
+    pub(crate) fn default_object_dir(&self) -> Utf8PathBuf {
+        self.build_dir.as_ref().unwrap().join("objects")
     }
 
     pub(crate) fn artifact_ninja_name(&self, artifact: ArtifactType) -> Option<Arc<String>> {
         self.artifacts.iter()
-            .find(|a| a.ty == artifact)
-            .map(|v| v.ninja_name.clone())
+            .find(|(a, _)| **a == artifact)
+            .map(|(_, d)| d.ninja_name.clone())
     }
 
-    pub(crate) fn default_artifact(&self) -> Option<&TargetArtifact> {
+    pub fn artifact_path(&self, artifact: ArtifactType) -> Option<&Utf8Path> {
+        self.artifacts.iter()
+            .find(|(a, _)| **a == artifact)
+            .map(|(_, d)| d.path.as_path())
+    }
+
+    pub(crate) fn default_artifact(&self) -> Option<ArtifactType> {
         self.artifacts
-            .iter()
-            .sorted_by_key(|a| a.ty.rank())
-            .find(|a| a.ty.is_executable() || a.ty.is_linkable())
+            .keys()
+            .sorted_by_key(|a| a.rank())
+            .find(|a| a.is_linkable() || a.is_executable())
+            .cloned()
     }
 }
 
@@ -222,7 +254,6 @@ impl std::fmt::Debug for Target {
             .field("artifacts", &self.artifacts)
             .field("dependencies", &self.dependencies)
             .field("ninja_name", &self.ninja_name)
-            .field("artifact_dir", &self.artifact_dir)
             .field("build_dir", &self.build_dir)
             .finish()
     }

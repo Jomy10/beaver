@@ -51,7 +51,7 @@ impl Language {
         }
     }
 
-    pub(crate) fn linker_flags(ctx: &Beaver, from: Language, to: Language, flags: &mut FlagWriter) -> crate::Result<()> {
+    pub(crate) fn linker_flags(ctx: &Beaver, from: Language, to: Language, flags: &mut impl FlagWriter) -> crate::Result<()> {
         let needed = from.runtimes() & !to.runtimes();
         if needed == 0 {
             return Ok(());

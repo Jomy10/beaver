@@ -1,8 +1,11 @@
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use log::*;
 use rayon::prelude::*;
+use socket_listener::SocketListener;
+use utils::path::IntoUtf8PathBuf;
 
 use crate::backend::ninja;
 use crate::project::Project;
@@ -19,6 +22,9 @@ impl Beaver {
         let mut targets = Vec::new();
         for proj in self.projects().iter() {
             for target in proj.targets().iter() {
+                if target.requires_unix_socket() {
+                    self.enable_unix_socket.store(true, Ordering::Relaxed);
+                }
                 targets.push((proj.clone(), target.clone()));
             }
         }
@@ -30,50 +36,30 @@ impl Beaver {
             }).collect::<crate::Result<Vec<_>>>()?;
 
         let mut writer = ninja::Writer::default();
+
+        if self.enable_unix_socket.load(Ordering::Relaxed) {
+            let current_exe = std::env::current_exe()
+                .map_err(|err| BeaverError::io(err, "while getting current exe path"))?
+                .into_utf8_path_buf()
+                .map_err(|err| BeaverError::NonUTF8Path(err))?
+                .into_string();
+            writer.add_var("beaver".into(), current_exe.into())
+        }
+
+        writer.add_pool(ninja::Pool {
+            name: "callback".into(),
+            depth: 1,
+        });
+        writer.add_pool(ninja::Pool {
+            name: "external".into(),
+            depth: self.external_depth
+        });
+
         for frag in fragments {
             writer.merge(frag);
         }
 
         writer.write(self.ninja_file())
-//
-//         let cpus = std::thread::available_parallelism()
-//             .unwrap_or_else(|_| NonZero::new(16_usize).unwrap())
-//             .into();
-//
-//         let sem = tokio::sync::Semaphore::new(cpus);
-//         let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::Result<ninja::Fragment>>(cpus);
-//
-//         let mut scope = unsafe { TokioScope::<()>::create(async_scoped::spawner::use_tokio::Tokio) };
-//
-//         for (proj, target) in targets.iter() {
-//             let tx = tx.clone();
-//             let sem = &sem;
-//             scope.spawn(async move {
-//                 // Only spawn cpus amount of tasks at a time
-//                 let _permit = sem.acquire().await.expect("semaphore closed");
-//                 let make_frag = target.ninja_fragment.take().unwrap();
-//                 let res = make_frag(self, &target, &proj.base_dir).await;
-//                 tx.send(res).await.expect("channel closed");
-//             });
-//         }
-//         drop(tx);
-//
-//         let mut writer = ninja::Writer::default();
-//         let mut err = None;
-//         while let Some(result) = rx.recv().await {
-//             match result {
-//                 Ok(frag) => writer.merge(frag),
-//                 Err(e) => { err.get_or_insert(e); }
-//             }
-//         }
-//
-//         scope.collect().await;
-//
-//         if let Some(e) = err {
-//             return Err(e);
-//         }
-
-        // writer.write(self.ninja_file()).await
     }
 
     fn ninja<'a>(
@@ -81,7 +67,7 @@ impl Beaver {
         verbose: bool,
         debug: bool,
         ninja_args: impl Iterator<Item = &'a str>,
-        capture: bool
+        capture: bool,
     ) -> crate::Result<Option<Vec<u8>>> {
         let ninja_file = self.ninja_file();
 
@@ -108,14 +94,27 @@ impl Beaver {
 
         cmd.args(ninja_args);
 
-        if capture {
-            let output = cmd.output().map_err(|err| BeaverError::io(err, "while invoking ninja"))?;
-            check_status(output.status, Some(&output.stderr))?;
-            Ok(Some(output.stdout))
+        let mut resolve = move || {
+            if capture {
+                let output = cmd.output().map_err(|err| BeaverError::io(err, "while invoking ninja"))?;
+                check_status(output.status, Some(&output.stderr))?;
+                Ok(Some(output.stdout))
+            } else {
+                let status = cmd.status().map_err(|err| BeaverError::io(err, "while invoking ninja"))?;
+                check_status(status, None)?;
+                Ok(None)
+            }
+        };
+
+        if self.enable_unix_socket.load(Ordering::Relaxed) {
+            let tmp_dir = self.temp_dir()?; // TODO: create on this function invocation with correct access rights
+            let sock = SocketListener::bind(tmp_dir).map_err(|err| BeaverError::io(err, "while opening unix socket"))?;
+            sock.listen_until(|target_name| {
+                self.get_target(target_name)
+                    .and_then(|target| target.call_callback())
+            }, resolve)
         } else {
-            let status = cmd.status().map_err(|err| BeaverError::io(err, "while invoking ninja"))?;
-            check_status(status, None)?;
-            Ok(None)
+            resolve()
         }
     }
 

@@ -16,7 +16,7 @@ fn output() -> Result<(), Box<dyn Error>> {
     let target = bvr.get_target("hello_objc")?;
     bvr.build(&[target.clone()])?;
 
-    let artifact = target.artifact_dir().join(ExecutableArtifactType::Executable.file_name(target.name())?);
+    let artifact = target.artifact_path(ExecutableArtifactType::Executable.into()).unwrap();
     let out = Command::new(artifact)
         .stderr(Stdio::piped())
         .output()?;

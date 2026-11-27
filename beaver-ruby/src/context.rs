@@ -1,10 +1,11 @@
-use std::cell::RefCell;
 use std::mem::MaybeUninit;
+use std::ops::DerefMut;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::nonpoison::Mutex;
 use std::sync::{Arc, OnceLock, Weak, mpsc, oneshot};
-use std::thread::{JoinHandle, Thread, ThreadId};
+use std::thread::{JoinHandle, ThreadId};
 
 use beaver::{Beaver, BeaverError};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -22,7 +23,7 @@ pub struct BeaverRubyContext {
     ruby_thread: Option<JoinHandle<()>>,
     ruby_thread_id: ThreadId,
     work_tx: Option<JobSender>,
-    args: RefCell<Vec<Option<String>>>,
+    args: Mutex<Vec<Option<String>>>,
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -102,7 +103,7 @@ impl BeaverRubyContext {
             ruby_thread: Some(worker),
             ruby_thread_id: thread_id,
             work_tx: Some(tx),
-            args: RefCell::new(args.map(Some).collect())
+            args: Mutex::new(args.map(Some).collect())
         });
 
         unsafe {
@@ -124,37 +125,43 @@ impl BeaverRubyContext {
         unsafe { self.work_tx.as_ref().unwrap_unchecked() }
     }
 
+    #[allow(unused)]
     pub(crate) fn thread_id(&self) -> ThreadId {
         self.ruby_thread_id
     }
 
-    pub fn block_on_thread<F, R>(
-        job_sender: &JobSender,
-        thread_id: ThreadId,
-        work: F
-    ) -> R
-        where F: FnOnce() -> R + Send + 'static,
-              R: Send + 'static
-    {
-        if thread_id == std::thread::current().id() {
-            work()
-        } else {
-            let (tx, rx) = oneshot::channel::<R>();
-            job_sender.send(Box::new(move || _ = tx.send(work()))).unwrap();
-            return rx.recv().unwrap();
-        }
-    }
+    // pub fn block_on_thread<F, R>(
+    //     job_sender: &JobSender,
+    //     thread_id: ThreadId,
+    //     work: F
+    // ) -> R
+    //     where F: FnOnce() -> R + Send + 'static,
+    //           R: Send + 'static
+    // {
+    //     if thread_id == std::thread::current().id() {
+    //         work()
+    //     } else {
+    //         let (tx, rx) = oneshot::channel::<R>();
+    //         job_sender.send(Box::new(move || _ = tx.send(work()))).unwrap();
+    //         return rx.recv().unwrap();
+    //     }
+    // }
 
     /// Execute the function on the ruby thread
     pub fn block_on<F, R>(&self, work: F) -> R
-        where F: FnOnce() -> R + Send + 'static,
+        where F: FnOnce() -> R + Send, // We don't require 'static, because we block the current thread until work returns => we can borrow
               R: Send + 'static
     {
         if self.ruby_thread_id == std::thread::current().id() {
             work()
         } else {
             let (tx, rx) = oneshot::channel::<R>();
-            self.work_tx().send(Box::new(move || _ = tx.send(work()))).unwrap();
+            let boxed_work: Box<dyn FnOnce() + Send + '_> = Box::new(move|| _ = tx.send(work()));
+            // We promise the work can borrow for '_ (for as long as `block_on` runs),
+            // beacause we wait on the result of the function. So, we transmute and
+            // promise the compiler it's ok
+            let static_boxed_work: Box<dyn FnOnce() + Send + 'static> = unsafe { std::mem::transmute(boxed_work) };
+            self.work_tx().send(static_boxed_work).unwrap();
             return rx.recv().unwrap();
         }
     }
@@ -204,8 +211,8 @@ impl BeaverRubyContext {
         self.beaver().map(|bvr| Arc::downgrade(&bvr))
     }
 
-    pub(crate) fn args(&self) -> &RefCell<Vec<Option<String>>> {
-        &self.args
+    pub(crate) fn args(&self) -> impl DerefMut<Target = Vec<Option<String>>> {
+        self.args.lock()
     }
 }
 

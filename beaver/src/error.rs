@@ -140,6 +140,10 @@ pub enum BeaverError {
     #[error("Error executing command {0}: {1}")]
     CommandError(String, Box<dyn std::error::Error + Send + Sync>),
 
+    // Custom target
+    #[error("Error building custom target {0}: {1}")]
+    SocketCallbackError(String, Box<dyn std::error::Error + Send + Sync>),
+
     #[error(transparent)]
     Arc(#[from] Arc<BeaverError>),
 }

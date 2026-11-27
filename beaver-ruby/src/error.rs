@@ -42,6 +42,9 @@ pub enum BeaverRubyError {
         function_name: String
     },
 
+    #[error("Custom target {0} is missing the build function")]
+    CustomTargetMissingBuild(String),
+
     #[error("Invalid language {0:?} for {1} target")]
     InvalidLanguage(Language, &'static str),
     #[error("{0} is not a dependency")]

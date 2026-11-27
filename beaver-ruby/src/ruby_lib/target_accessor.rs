@@ -2,10 +2,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use beaver::BeaverError;
-use beaver::target::params::{ArtifactType, LibraryArtifactType, TArtifactType};
+use beaver::target::params::{LibraryArtifactType, TArtifactType};
 use beaver::target::{DependencyData, Target};
-use camino::Utf8PathBuf;
 use magnus::Module;
 
 use crate::ext::StringOrSymbol;
@@ -120,22 +118,15 @@ impl TargetAccessor {
 //         }).map_err(|err| BeaverRubyError::from(err).into())
 //     }
 //
-    fn artifacts(&self) -> Result<magnus::RHash, magnus::Error> {
+    fn artifacts(&self) -> magnus::RHash {
         let ruby = unsafe { magnus::Ruby::get_unchecked() };
 
-        let artifacts = self.0.artifacts()
-            .map(|artifact| {
-                artifact.file_name(&self.0.name()).map(|file_name| (artifact, self.0.artifact_dir().join(file_name)))
-            })
-            .collect::<Result<Vec<(ArtifactType, Utf8PathBuf)>, BeaverError>>()
-            .map_err(BeaverRubyError::from)?;
-
-        Ok(ruby.hash_from_iter(artifacts.iter()
+        ruby.hash_from_iter(self.0.artifacts_and_paths()
             .map(|(artifact, path)| (
                 ruby.to_symbol(artifact.as_str()),
                 ruby.str_new(path.as_str())
             ))
-        ))
+        )
     }
 
     fn as_dep(&self, artifact_type: magnus::Value) -> Result<DependencyAccessor, magnus::Error> {

@@ -36,13 +36,15 @@ impl ProjectDetail for BeaverProject {
 }
 
 impl MutableProjectDetail for BeaverProject {
-    fn add_target(&self, mut target: Target) {
+    fn add_target(&self, mut target: Target) -> Arc<Target> {
         let mut guard = self.targets.write();
         let id = guard.len();
         target.id = Some(id);
         assert_eq!(target.projid, self.parent().id());
         // target.projid = self.id.unwrap();
-        target.build_dir = self.parent().build_dir.join(target.name.as_ref());
-        guard.push(Arc::new(target));
+        // target.build_dir = self.parent().build_dir.join(target.name.as_ref());
+        let target = Arc::new(target);
+        guard.push(target.clone());
+        return target;
     }
 }

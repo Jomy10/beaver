@@ -38,7 +38,7 @@ blake3 = { workspace = true, features = ["serde"] }
 
 spm-manifest = { path = "../spm-manifest" }
 utils = { path = "../utils", features = ["junctions"] }
-program-communicator = { path = "../program-communicator" }
+socket-listener = { path = "../socket-listener" }
 pkgconfig-parser = { path = "../pkgconfig-parser" }
 
 [target.'cfg(windows)'.dependencies]

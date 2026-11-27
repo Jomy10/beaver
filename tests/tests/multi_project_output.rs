@@ -14,8 +14,7 @@ fn output() -> Result<(), Box<dyn Error>> {
 
     let target = bvr.get_target("Main")?;
     bvr.build(&[target.clone()])?;
-    let artifact_file = target.artifact_dir()
-        .join(ExecutableArtifactType::Executable.file_name(&target.name())?);
+    let artifact_file = target.artifact_path(ExecutableArtifactType::Executable.into()).unwrap();
 
     let output = Command::new(std::path::absolute(artifact_file)?)
         .stdout(Stdio::piped())

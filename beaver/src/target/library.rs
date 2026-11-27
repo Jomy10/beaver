@@ -10,8 +10,8 @@ pub struct Library {
 impl std::fmt::Debug for Library {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Library")
-            .field("cflags", &self.cflags.iter().collect::<Vec<&str>>())
-            .field("linker_flags", &self.linker_flags.iter().collect::<Vec<&str>>())
+            .field("cflags", &self.cflags.iter_flags().collect::<Vec<&str>>())
+            .field("linker_flags", &self.linker_flags.iter_flags().collect::<Vec<&str>>())
             .field("min_cstd", &self.min_cstd)
             .field("min_cxxstd", &self.min_cxxstd)
             .finish()
