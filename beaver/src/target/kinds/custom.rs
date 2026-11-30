@@ -1,12 +1,10 @@
-// CUSTOM TARGET //
-
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::nonpoison::Mutex;
 
 use boar::{Boa, BoaVec, BoasStr};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
+use itertools::Itertools;
 use url::Url;
 use utils::sync::OnceTake;
 
@@ -17,6 +15,7 @@ use crate::target::flag_writer::{FlagWriter, VecFlagWriter};
 use crate::target::{self, Dependency, Target, TargetArtifactData, TargetDetail, TargetType};
 use crate::target::params::{ArtifactType, CStd, CxxStd, Language, Version};
 
+// CUSTOM TARGET //
 impl Target {
     pub fn new_custom(
         project: &Project,
@@ -33,7 +32,7 @@ impl Target {
         cflags: Vec<String>,
         linker_flags: Vec<String>,
         inputs: BoaVec<'static, BoasStr<'static>>,
-        artifacts: Vec<(ArtifactType, Utf8PathBuf)>,
+        artifacts: Vec<(ArtifactType, String)>,
         extra_outputs: Vec<String>,
         dependencies: Vec<Dependency>,
         min_c_std: Option<CStd>,
@@ -44,8 +43,8 @@ impl Target {
         let project_name = &project.name;
         let projid = project.id();
         let ninja_name = Arc::new(format!("{}:{}", project_name, name));
+        let ninja_name_cloned = ninja_name.clone();
 
-        let artifacts_cloned = artifacts.clone();
         // This will contain all the cflags/linker flags that are declared by this target,
         // and by its dependencies, after the ninja file has been built.
         let dep_cflags = Arc::new(Mutex::new(VecFlagWriter::new()));
@@ -67,6 +66,12 @@ impl Target {
             build_fn(cflags.as_slice(), linker_flags.as_slice(), &base_dir, &build_dir2)
         });
 
+        let artifacts = artifacts.into_iter().map(|(a, file)| (a, build_dir.join(file))).collect_vec();
+        let artifacts_map = HashMap::from_iter(artifacts.iter().map(|(artifact, path)| (*artifact, TargetArtifactData {
+            ninja_name: ninja_name.clone(),
+            path: path.clone(),
+        })));
+
         Ok(Target {
             id: None,
             projid,
@@ -86,10 +91,7 @@ impl Target {
                 }),
                 TargetType::Executable => TargetDetail::Executable(target::Executable {})
             },
-            artifacts: HashMap::from_iter(artifacts.into_iter().map(|(artifact, path)| (artifact, TargetArtifactData {
-                ninja_name: ninja_name.clone(),
-                path,
-            }))),
+            artifacts: artifacts_map,
             ninja_fragment: OnceTake::new(Box::new(move |_bvr, this, _project_base_dir| {
                 let mut deps = HashSet::new();
                 this.collect_dependencies(&mut deps)?;
@@ -118,22 +120,25 @@ impl Target {
                 let mut implicit_dep = artifact_implicit_dependencies;
                 implicit_dep.append(&mut object_implicit_dependencies);
 
-                let outputs = artifacts_cloned.iter()
+                let outputs: BoaVec<BoasStr> = Boa::Arc(Arc::new(artifacts.iter()
                     .map(|(_, p)| p.to_string().into())
                     .chain(extra_outputs.into_iter().map(|s| s.into()))
-                    .collect::<Vec<_>>();
+                    .collect::<Vec<_>>()));
 
                 Ok(ninja::Fragment {
                     rules: vec![Boa::Borrowed(rules::CALLBACK.get())].into(),
-                    builds: vec![BuildStmt {
-                        outputs: Cow::Owned(outputs),
-                        implicit_outputs: &[],
-                        rule: "callback".into(),
-                        inputs: inputs.clone(),
-                        implicit: implicit_dep.into(),
-                        order_only: &[],
-                        vars: vec![("name".into(), this.name.clone())].into()
-                    }].into(),
+                    builds: vec![
+                        BuildStmt {
+                            outputs: outputs.clone(),
+                            implicit_outputs: &[],
+                            rule: "callback".into(),
+                            inputs: inputs.clone(),
+                            implicit: implicit_dep.into(),
+                            order_only: &[],
+                            vars: vec![("name".into(), this.name.clone())].into()
+                        },
+                        BuildStmt::phony(ninja_name_cloned.into(), outputs)
+                    ].into(),
                 })
             })),
             ninja_name,

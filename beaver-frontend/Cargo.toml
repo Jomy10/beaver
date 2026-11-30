@@ -11,4 +11,5 @@ thiserror = { workspace = true }
 
 beaver = { path = "../beaver" }
 beaver-ruby = { path = "../beaver-ruby" }
+socket-listener = { path = "../socket-listener" }
 utils = { path = "../utils" }

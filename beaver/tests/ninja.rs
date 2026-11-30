@@ -59,7 +59,7 @@ fn ninja_write() -> Result<(), Box<dyn Error>> {
         false
     )?;
 
-    project.add_target(target);
+    project.try_as_mutable()?.add_target(target);
 
     ctx.finalize()?;
 

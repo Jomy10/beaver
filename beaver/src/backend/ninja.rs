@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
 use std::{fs, io};
@@ -36,7 +35,7 @@ pub struct Rule<'a> {
 
 #[derive(Default, Debug)]
 pub struct BuildStmt<'a> {
-    pub outputs: Cow<'a, [BoasStr<'a>]>,
+    pub outputs: BoaVec<'a, BoasStr<'a>>,
     pub implicit_outputs: &'a [BoasStr<'a>],
     pub rule: BoasStr<'a>,
     pub inputs: BoaVec<'a, BoasStr<'a>>,
@@ -54,11 +53,11 @@ pub struct Pool<'a> {
 }
 
 impl<'a> BuildStmt<'a> {
-    pub fn phony(name: BoasStr<'a>, other_rules: BoaVec<'a, BoasStr<'a>>) -> BuildStmt<'a> {
+    pub fn phony(name: BoasStr<'a>, inputs: BoaVec<'a, BoasStr<'a>>) -> BuildStmt<'a> {
         BuildStmt {
             rule: "phony".into(),
-            inputs: other_rules,
-            outputs: Cow::Owned(vec![name]),
+            inputs,
+            outputs: Boa::Owned(vec![name]),
             ..Default::default()
         }
     }

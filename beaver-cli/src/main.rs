@@ -1,405 +1,335 @@
-#![feature(formatting_options)]
+// #![feature(const_array, const_trait_impl)]
 
-use std::collections::LinkedList;
-use std::ffi::OsString;
-use std::fmt::FormattingOptions;
-use std::io::Write;
-use std::path::Path;
+use std::borrow::Cow;
+use std::cmp::max;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use beaver::target::TargetRef;
-use beaver::{Beaver, BeaverError, OptimizationMode, PrintOptions};
-use clap::{arg, Arg, ArgAction, ArgMatches, Command, ValueHint};
-use lazy_static::lazy_static;
-use log::*;
+use arg_parse::{Arg, Command, Matches, Positional, PositionalMatch};
+use beaver_frontend::{FrontendCommand, OptimizationMode};
+use camino::Utf8Path;
 use target_lexicon::Triple;
 
-include!(concat!(env!("OUT_DIR"), "/rb_const_gen.rs"));
-
-lazy_static! {
-    static ref default_opt_mode: OsString = Into::<OsString>::into(OptimizationMode::default());
-    static ref release_opt_mode: OsString = Into::<OsString>::into(OptimizationMode::Release);
-    static ref default_target: OsString = OsString::from(Triple::host().to_string());
+struct MainError<'a> {
+    inner: Box<dyn std::fmt::Display>,
+    usage: Option<Command<'a>>
 }
 
-struct MainError {
-    inner: Box<dyn std::error::Error + 'static>
-}
-
-impl<E: std::error::Error + 'static> From<E> for MainError {
-    fn from(value: E) -> Self {
-        Self { inner: Box::new(value) }
-    }
-}
-
-impl std::fmt::Debug for MainError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&console::style(format!("{}", self.inner.as_ref())).red().to_string())
-    }
-}
-
-impl std::fmt::Display for MainError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&console::style(format!("{}", self.inner.as_ref())).red().to_string())
-    }
-}
-
-struct TripleParseError {
-    inner: target_lexicon::ParseError
-}
-
-impl std::error::Error for TripleParseError {}
-impl std::fmt::Debug for TripleParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&self.inner, f)
-    }
-}
-impl std::fmt::Display for TripleParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.inner, f)
-    }
-}
-
-#[derive(Debug)]
-struct CliError(String);
-
-impl std::error::Error for CliError {}
-impl std::fmt::Display for CliError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+impl<T: std::fmt::Display + 'static> From<T> for MainError<'_> {
+    fn from(value: T) -> Self {
+        MainError {
+            inner: Box::new(value) as _,
+            usage: None
+        }
     }
 }
 
 fn main() {
-    match _main() {
+    match run() {
         Ok(_) => {},
         Err(err) => {
-            eprintln!("{}", err);
+            eprintln!("{}", console::style(err.inner).red());
+            if let Some(cmd) = err.usage {
+                eprintln!("{}", cmd.fmt_err());
+            }
             std::process::exit(1);
         },
     }
 }
 
-fn _main() -> Result<(), MainError> {
-    let build_args = [
-        arg!(-o --opt [OPT] "Optimization mode")
-            .default_value(default_opt_mode.as_os_str())
-            .default_missing_value(release_opt_mode.as_os_str())
-            .value_hint(ValueHint::Other)
-            .long_help("Optimization mode
-When the argument is provided, but without a value, then the optimization mode is set to release")
-            .value_parser(["debug", "release"])
-            .ignore_case(true)
-            .help_heading("Build options"),
-        Arg::new("target-triple")
-            .short('t')
-            .long("target")
-            .value_name("TARGET")
-            .value_hint(ValueHint::Other)
-            .help("The target to compile to")
-            .help_heading("Build options")
-            .default_value(default_target.as_os_str())
-    ];
-
-    let matches = Command::new("beaver")
-        .author("Jonas Everaert")
-        .version(VERSION)
-        .long_version(LONG_VERSION) // TODO: ninja version
-        .propagate_version(true)
-        .about("Reliable, powerful build system")
-
-        // Global arguments
-        .arg(Arg::new("script-file")
-            .short('f')
+fn run<'a>() -> Result<(), MainError<'a>> {
+    // These are the arguments that can be specified when the beeaver script
+    // is actually evaluated. So for commands build, run, list, etc.
+    let bvr_args = [
+        Arg::builder()
+            .name("script-file")
             .long("script-file")
-            .value_name("FILE")
-            .value_hint(ValueHint::FilePath)
+            .short('f')
+            .value("FILE")
             .help("The path to the script file")
-            .global(true))
-        .arg(arg!(--color "Enable color output (default: automatic)")
-            .global(true))
-        .arg(Arg::new("no-color")
+            .build(),
+        Arg::builder()
+            .name("color")
+            .long("color")
+            .help("Enable color output (default: automatic)")
+            .build(),
+        Arg::builder()
+            .name("no-color")
             .long("no-color")
-            .action(ArgAction::SetTrue)
-            .conflicts_with("color")
-            .hide(true)
-            .global(true))
-        .arg(arg!(--debug "Print debug information")
-            .hide_short_help(true)
-            .global(true))
-        .arg(Arg::new("verbosity")
+            .hidden(true)
+            .build(),
+        Arg::builder()
+            .name("debug")
+            .long("debug")
+            .help("Print debug information")
+            .hidden(true)
+            .build(),
+        Arg::builder()
+            .name("verbosity")
             .short('v')
             .long("verbose")
-            .action(ArgAction::Count)
+            .collect_count(true)
             .help("Sets the level of verbosity")
-            .global(true))
+            .build(),
+        Arg::builder()
+            .name("opt")
+            .long("opt")
+            .short('o')
+            .value("OPT")
+            .value_optional(true)
+            .help("Optimization mode\nWhen the argument is provided, but without a value, then the optimization mode is set to release")
+            .build(),
+        Arg::builder()
+            .name("target-triple")
+            .long("target")
+            .short('t')
+            .value("TARGET")
+            .help(format!("The target triple to compile to. e.g. {}", target_lexicon::HOST).leak())
+            .build(),
+        ].map(|arg| Arc::new(arg));
 
-        // Build arguments
-        .args(build_args.iter())
-        .arg(arg!([targets]... "Target(s) to build")
-            .long_help("Target(s) to build\nWhen no targets are passed, all targets in the current project are built."))
+    let cmd = Command::builder()
+        .name("beaver")
+        .help("Capable build system for any project")
 
-        // Var args passed to script
-        .arg(arg!([args]... "Arguments passed to the build script")
-            .required(false)
-            .last(true)
-            .global(true))
+        .subcommand(Command::builder()
+            .name("build")
+            .long_name("build")
+            .help("Build target(s). This is the default when no subcommand is specified")
+            .as_arg(true)
+            .args(bvr_args.iter().cloned())
+            .positional(Positional::builder()
+                .name("TARGETS")
+                .help("The targets to build")
+                .required(false)
+                .var_args(true)
+                .build())
+            .collect_dash("SCRIPT-ARGS")
+            .default(true)
+            .build())
 
-        // Subcommands
-        .subcommand(Command::new("run")
-            .about("Build and run an executable target")
-            .arg(arg!([target] "The target to run. Format: [project:]target"))
-            .arg(arg!([args]... "Arguments passed to the executable to run"))
-            .args(build_args.iter()))
+        .subcommand(Command::builder()
+            .name("run")
+            .long_name("run")
+            .help("Build and run an executable target")
+            .as_arg(true)
+            .positional(Positional::builder()
+                .name("TARGET")
+                .help("The target to run. Format: [project:]target")
+                .required(false)
+                .build())
+            .positional(Positional::builder()
+                .name("ARGS")
+                .help("Arguments passed to the executable to run")
+                .required(false)
+                .var_args(true)
+                .build())
+            .args(bvr_args.iter().cloned())
+            .collect_dash("script-args")
+            .build())
 
-        .subcommand(Command::new("clean")
-            .about("Clean the project")
-            .long_about("Clean the project. By default this command will clean all projects, unless a specific project is passed as an argument to this command")
-            .arg(arg!([projects]... "The projects to clean")
-                .long_help("The projects to clean. When not passed, will clean all projects")))
+        .subcommand(Command::builder()
+            .name("artifact")
+            .long_name("artifact")
+            .help("Get the path to an artifact of a target")
+            .as_arg(true)
+            .positional(Positional::builder()
+                .name("TARGET")
+                .help("The target to get an artifact of")
+                .required(true)
+                .build())
+            .positional(Positional::builder()
+                .name("ARTIFACT")
+                .help("The artifact to list the path for (default: all artifacts)")
+                .required(false)
+                .build())
+            .arg(Arg::builder()
+                .name("display-artifact")
+                .long("display-artifact")
+                .short('a')
+                .help("Display the artifact type before the path")
+                .build())
+            .args(bvr_args.iter().cloned())
+            .collect_dash("script-args")
+            .build())
 
-        .subcommand(Command::new("list")
-            .about("List projects and targets from the script file")
-            .long_about("List projects and targets from the script file. This will execute the script file, but not any pre-phase hooks")
-            .arg(arg!(-a --artifacts "Display the types of artifacts each target produces"))
-            .arg(arg!(-d --dependencies "Display the dependencies of each target"))
-            .arg(arg!(--"dependencies-recursive" "Display the dependencies and all the dependencies' dependencies recursively"))
-            .arg(arg!(--"dependency-flags" "Display the cflags and linker flags of the dependencies"))
-            .arg(arg!(-s --sources "Display the sources of each target"))
-            .arg(arg!(-l --languages "Display all the languages being linked to, this is deferred recursively from the dependencies"))
-            .arg(arg!(-f --flags "Display the cflags and linker flags defined for the target"))
-            .args(build_args.iter()))
 
+            // TODO: clean
 
-        .get_matches();
+            // TODO: list
 
-    run_cli(&matches)
-}
+        .subcommand(Command::builder()
+            .name("help")
+            .long_name("help")
+            .short_name('h')
+            .help("Prints this help message or the help message for a specific subcommand")
+            .as_arg(true)
+            .positional(Positional::builder()
+                .name("SUBCOMMAND")
+                .help("The subcommand to print the help message for")
+                .required(false)
+                .build())
+            .build())
 
-// struct DebugLoggingStyle;
+        .subcommand(Command::builder()
+            .name("version")
+            .long_name("version")
+            .short_name('V')
+            .help("Prints the version of beaver and the ruby version that it is currently linked to")
+            .as_arg(true)
+            .build())
 
-// impl CologStyle for DebugLoggingStyle {
-//     fn format(&self, buf: &mut env_logger::fmt::Formatter, record: &log::Record<'_>) -> Result<(), std::io::Error> {
-//         // colog::format::default_format(self, buf, record)
-//         writeln!(buf, "{:?}", record)
-//     }
-// }
+        .subcommand(Command::builder()
+            .name("internal")
+            .long_name("internal")
+            .as_arg(true)
+            .subcommand(Command::builder()
+                .name("callback")
+                .long_name("callback")
+                .positional(Positional::builder()
+                    .name("socket")
+                    .required(true)
+                    .build())
+                .positional(Positional::builder()
+                    .name("target-name")
+                    .required(true)
+                    .build())
+                .build())
+            .build())
 
-fn run_cli(matches: &ArgMatches) -> Result<(), MainError> {
-    let debug = matches.get_one::<bool>("debug").unwrap();
+        .build();
 
-    let mut clog = colog::default_builder();
+    let matches = match cmd.parse(std::env::args().map(Cow::Owned)) {
+        Ok(matches) => matches,
+        Err(msg) => {
+            return Err(MainError {
+                inner: Box::new(msg),
+                usage: Some(cmd)
+            })
+        },
+    };
 
-    #[cfg(debug_assertions)] { clog.filter(None, log::LevelFilter::Trace); }
-    #[cfg(not(debug_assertions))] { clog.filter(None, log::LevelFilter::Warn); }
-    if let Ok(value) = std::env::var("BEAVER_LOG") {
-        clog.filter(None, log::LevelFilter::from_str(&value)?);
+    let subcmd = matches.subcmd().unwrap();
+
+    match subcmd.cmd() {
+        "build" => call_frontend(FrontendCommand::Build {
+                targets: subcmd.positional("TARGETS").map(|m| m.iter())
+            }, &subcmd)?,
+        "run" => call_frontend(FrontendCommand::Run {
+            target: subcmd.positional("TARGET").map(|m| m.as_str()),
+            args: subcmd.positional("ARGS").map(|m| m.iter()),
+        }, &subcmd)?,
+        "list" => call_frontend(FrontendCommand::List, subcmd)?,
+        "help" => {
+            match subcmd.positional("SUBCOMMAND") {
+                Some(PositionalMatch::Str(name)) => {
+                    let Some(help) = cmd.fmt_subcommand_help(name) else {
+                        return Err(MainError {
+                            inner: Box::new(format!("Unknown subcommand {}", name)),
+                            usage: Some(cmd)
+                        });
+                    };
+                    println!("{}", help);
+                },
+                None => println!("{}", cmd.fmt_help()),
+                Some(PositionalMatch::Vec(_)) => unreachable!(),
+            }
+        },
+        "artifact" => call_frontend(FrontendCommand::Artifact {
+            target: subcmd.positional("TARGET").unwrap().as_str(),
+            artifact: subcmd.positional("ARTIFACT").map(|v| v.as_str()),
+            display_artifact: subcmd.arg("display-artifact").is_some()
+        }, subcmd)?,
+        "version" => {
+            println!("Beaver v{}", env!("CARGO_PKG_VERSION"));
+            println!("Ruby v{}", beaver_frontend::ruby_version()?);
+        },
+        "internal" => call_internal(subcmd.subcmd().unwrap())?,
+        cmd => return Err(format!("{} is not a subcommand", cmd).into())
     }
-
-    clog.filter(Some("sled"), log::LevelFilter::Warn);
-
-    // clog.format(colog::formatter(DebugLoggingStyle));
-
-    let verbosity = if *debug { 3 } else { matches.get_count("verbosity") };
-    #[cfg(not(debug_assertions))] {
-        match verbosity {
-            0 => {},
-            1 => { clog.filter(None, log::LevelFilter::Info); },
-            2 => { clog.filter(None, log::LevelFilter::Debug); },
-            3.. => { clog.filter(None, log::LevelFilter::Trace); },
-        }
-    }
-
-    clog.init();
-
-    // Look for any of these files, in this order
-    let filenames = ["beaver.rb", "Beaverfile", "build.rb", "make.rb"];
-    let script_file = match matches.get_one::<String>("script-file") {
-        Some(file) => Path::new(file),
-        None => {
-            let filename = filenames.iter().find(|filename| {
-                let path = Path::new(filename);
-                path.exists()
-            });
-            let Some(filename) = filename else {
-                return Err(MainError { inner: Box::new(CliError(format!(
-                    "Couldn't find a beaver script file in the current directory. Possible filenames are {}. Alternatively you can specify the filename using `--file <FILE>`",
-                    filenames.map(|filename| format!("'{}'", filename)).join(", ")
-                ))) });
-            };
-            Path::new(filename)
-        }
-    };
-
-    let flag_color = matches.get_flag("color");
-    let flag_no_color = matches.get_flag("no-color");
-    if flag_color == true && flag_no_color == true { warn!("Both --color and --no-color are specified. --color will get priority") };
-    let color = if flag_color == false && flag_no_color == false { None } else { Some(flag_color || !flag_no_color) };
-    let color = if let Some(color) = color {
-        console::set_colors_enabled(color);
-        console::set_colors_enabled_stderr(color);
-        color
-    } else {
-        console::colors_enabled()
-    };
-
-    let script_args = matches.get_many::<String>("args");
-    let script_args = if let Some(args) = script_args {
-        LinkedList::from_iter(args.into_iter().map(|str| str.clone()))
-    } else {
-        LinkedList::new()
-    };
-
-    // build args
-    let opt = match matches.subcommand() {
-        None => OptimizationMode::try_from(matches.get_one::<String>("opt").unwrap().as_str())?,
-        Some(("run", matches)) => OptimizationMode::try_from(matches.get_one::<String>("opt").unwrap().as_str())?,
-        _ => OptimizationMode::default()
-    };
-
-    let target = matches.get_one::<String>("target-triple").unwrap();
-    let target = Triple::from_str(target).map_err(|err| TripleParseError { inner: err })?;
-
-    let subcommand_match = matches.subcommand();
-    let subcommand = subcommand_match.map(|(subcommand, _)| subcommand).unwrap_or("build");
-
-    // Execute script
-    let beaver = Arc::new(Beaver::new(
-        Some(color),
-        opt,
-        verbosity != 0,
-        *debug,
-        // Triple::host()
-        target
-    )?);
-    let beaver_weak = Arc::downgrade(&beaver);
-    let ctx = unsafe { beaver_ruby::execute_script(script_file, script_args, &beaver_weak, subcommand)? };
-
-    let res = run_cli_comand(beaver, *debug, matches, subcommand_match, ctx.clone());
-
-    beaver_ruby::flush(ctx.as_ref())?;
-    drop(ctx);
-
-    let beaver = res?;
-    drop(beaver);
 
     Ok(())
 }
 
-fn run_cli_comand(
-    beaver: Arc<Beaver>,
-    debug: bool,
-    matches: &ArgMatches,
-    subcommand_match: Option<(&str, &ArgMatches)>,
-    ctx: Arc<beaver_ruby::BeaverRubyContext<'static>>
-) -> Result<Beaver, MainError> {
-    if debug {
-        let mut str = String::new();
-        beaver.fmt_debug(&mut str)?;
-        eprintln!("{}", str);
-    }
+fn call_frontend<'a>(cmd: FrontendCommand, args: &Matches<'_>) -> Result<(), MainError<'a>> {
+    let flag_color = args.arg("color");
+    let flag_no_color = args.arg("color");
+    let color = flag_color.map(|_| true)
+        .or(flag_no_color.map(|_| false))
+        .unwrap_or_else(|| console::colors_enabled());
 
-    // Execute subcommand
-    match subcommand_match {
-        None => { // build / cmd
-            match matches.get_many::<String>("targets") {
-                Some(targets) => {
-                    assert!(targets.len() > 0);
-                    let mut targets = targets.peekable();
+    #[cfg(debug_assertions)]
+    let default_log_filter = log::LevelFilter::Trace;
+    #[cfg(not(debug_assertions))]
+    let default_log_filter = log::LevelFilter::Warn;
 
-                    if beaver.has_command(targets.peek().unwrap())? {
-                        for command in targets {
-                            beaver.run_command(command)?;
-                        }
-                    } else {
-                        beaver.build_all(&targets.into_iter().map(|target_name| {
-                            beaver.parse_target_ref(target_name)
-                        }).collect::<Result<Vec<TargetRef>, BeaverError>>()?)?;
-                    }
-                },
-                None => {
-                    if beaver.projects()?.len() > 0 {
-                        beaver.build_current_project()?;
-                    }
-                }
-            }
-        },
-        Some(("run", matches)) => {
-            let target_name: Option<&String> = matches.get_one("target");
-            let args = matches.get_many::<String>("args");
-            match target_name {
-                Some(target_name) => {
-                    let target = beaver.parse_target_ref(target_name)?;
-                    if let Some(args) = args {
-                        beaver.run(target, args)?;
-                    } else {
-                        beaver.run(target, [OsString::new();0].iter())?;
-                    }
-                },
-                None => {
-                    if let Some(args) = args {
-                        beaver.run_default(args)?
-                    } else {
-                        beaver.run_default([OsString::new();0].iter())?
-                    }
-                }
-            }
-        },
-        Some(("list", _)) => {
-            let matches = matches.subcommand_matches("list").unwrap();
-            let artifacts = matches.get_flag("artifacts");
-            let dependencies = matches.get_flag("dependencies");
-            let sources = matches.get_flag("sources");
-            let dependencies_recursive = matches.get_flag("dependencies-recursive");
-            let dependency_flags = matches.get_flag("dependency-flags");
-            let languages = matches.get_flag("languages");
-            let flags = matches.get_flag("flags");
-
-            let print_options = PrintOptions {
-                artifacts,
-                dependencies,
-                dependencies_recursive,
-                dependency_flags,
-                languages,
-                sources,
-                flags
-            };
-            let mut stdout = StdoutWrapper(std::io::stdout().lock());
-            let mut formatter = FormattingOptions::new().create_formatter(&mut stdout);
-            beaver.print(&mut formatter, print_options)?;
-        },
-        Some(("clean", matches)) => {
-            if let Some(_projects) = matches.get_many::<String>("projects") {
-                unimplemented!("Explicit project cleaning")
-            } else {
-                beaver.clean()?
-            }
-        },
-        Some((subcommand_name, _)) => {
-            unreachable!("Invalid subcommand {subcommand_name}")
-        }
-    }
-
-    if ctx.has_args() {
-        warn!("Unused arguments: {:?}", *ctx.args());
-    }
-
-    // println!("beaver strong count: {}", Arc::strong_count(&beaver));
-    // unsafe { beaver_ruby::cleanup() };
-    let beaver = match Arc::try_unwrap(beaver) {
-        Ok(beaver) => beaver,
-        Err(_) => panic!("Couldn't close beaver gracefully: more than one strong reference remains")
+    let debug = args.arg("debug").map(|_| true).unwrap_or(false);
+    let verbosity_level = if debug {
+        3
+    } else {
+        args.arg("verbosity").map(|v| v.as_count()).unwrap_or(0)
     };
 
-    Ok(beaver)
+    let verbosity_log_fileter = match verbosity_level {
+        0 => log::LevelFilter::Off,
+        1 => log::LevelFilter::Info,
+        2 => log::LevelFilter::Debug,
+        3.. => log::LevelFilter::Trace,
+    };
+
+    let log_filter = max(default_log_filter, verbosity_log_fileter);
+
+    colog::default_builder() // TODO: color disable if color == false
+        .filter(None, log_filter)
+        .init();
+
+    let opt = args.arg("opt")
+        .map(|v| v.as_value())
+        .map(|str| OptimizationMode::try_from(str))
+        .transpose()?
+        .unwrap_or(OptimizationMode::Debug);
+
+    let triple = args.arg("target-triple")
+        .map(|v| v.as_value())
+        .map(|str| Triple::from_str(str))
+        .transpose()?
+        .unwrap_or(Triple::host());
+
+    let script_args = args.trailing();
+
+    let bvr_base_dir = std::env::current_dir().map_err(MainError::from)?;
+
+    let script_file = args.arg("script-file")
+        .map(|v| bvr_base_dir.as_path().join(v.as_value()))
+        .or_else(|| {
+            let p = bvr_base_dir.as_path().join("beaver.rb");
+            if p.exists() { Some(p) } else { None }
+        }).ok_or("Couldn't find a beaver script file (beaver.rb) in the current directory. You can also specify the filename using `--file <FILE>`")?;
+
+    beaver_frontend::beaver(
+        bvr_base_dir.to_path_buf(),
+        Some(color),
+        triple,
+        opt,
+        debug,
+        verbosity_level > 0,
+        script_file.as_path(),
+        script_args.into_iter().map(|v| v.to_string()),
+        cmd
+    )?;
+
+    Ok(())
 }
 
-struct StdoutWrapper<'a>(std::io::StdoutLock<'a>);
-
-impl<'a> std::fmt::Write for StdoutWrapper<'a> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.write(s.as_bytes()).unwrap();
-        Ok(())
+fn call_internal<'a>(subcmd: &Matches<'a>) -> Result<(), MainError<'a>> {
+    match subcmd.cmd() {
+        "callback" => {
+            let target = subcmd.positional("target-name").unwrap();
+            let socket = subcmd.positional("socket").unwrap();
+            beaver_frontend::send_socket(Utf8Path::new(socket.as_str()), target.as_str())?;
+        },
+        _ => panic!("Invalid internal command")
     }
+
+    Ok(())
 }

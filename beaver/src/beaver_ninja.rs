@@ -1,6 +1,6 @@
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use log::*;
 use rayon::prelude::*;
@@ -18,12 +18,14 @@ impl Beaver {
     pub(crate) fn write_ninja_file(&self) -> crate::Result<()> {
         trace!("Writing ninja file...");
 
+        let enable_unix_socket = AtomicBool::new(false);
+
         // Collect all targets
         let mut targets = Vec::new();
         for proj in self.projects().iter() {
             for target in proj.targets().iter() {
                 if target.requires_unix_socket() {
-                    self.enable_unix_socket.store(true, Ordering::Relaxed);
+                    enable_unix_socket.store(true, Ordering::Relaxed);
                 }
                 targets.push((proj.clone(), target.clone()));
             }
@@ -37,19 +39,25 @@ impl Beaver {
 
         let mut writer = ninja::Writer::default();
 
-        if self.enable_unix_socket.load(Ordering::Relaxed) {
+        if enable_unix_socket.load(Ordering::Relaxed) {
             let current_exe = std::env::current_exe()
                 .map_err(|err| BeaverError::io(err, "while getting current exe path"))?
                 .into_utf8_path_buf()
                 .map_err(|err| BeaverError::NonUTF8Path(err))?
                 .into_string();
-            writer.add_var("beaver".into(), current_exe.into())
+            writer.add_var("beaver".into(), current_exe.into());
+
+            let sock = self.temp_dir()?.join("sock");
+            let sock_str = sock.to_string();
+            self.unix_socket_file.set(sock).unwrap();
+            writer.add_var("callback_socket".into(), sock_str.into());
+
+            writer.add_pool(ninja::Pool {
+                name: "callback".into(),
+                depth: 1,
+            });
         }
 
-        writer.add_pool(ninja::Pool {
-            name: "callback".into(),
-            depth: 1,
-        });
         writer.add_pool(ninja::Pool {
             name: "external".into(),
             depth: self.external_depth
@@ -95,6 +103,8 @@ impl Beaver {
         cmd.args(ninja_args);
 
         let mut resolve = move || {
+            trace!("Executing ninja: {:?}", &cmd);
+
             if capture {
                 let output = cmd.output().map_err(|err| BeaverError::io(err, "while invoking ninja"))?;
                 check_status(output.status, Some(&output.stderr))?;
@@ -106,9 +116,12 @@ impl Beaver {
             }
         };
 
-        if self.enable_unix_socket.load(Ordering::Relaxed) {
-            let tmp_dir = self.temp_dir()?; // TODO: create on this function invocation with correct access rights
-            let sock = SocketListener::bind(tmp_dir).map_err(|err| BeaverError::io(err, "while opening unix socket"))?;
+        if let Some(socket_file) = self.unix_socket_file.get() {
+            if socket_file.exists() {
+                std::fs::remove_file(socket_file).map_err(|err| BeaverError::io(err, "while removing previous socket file"))?;
+            }
+            let sock = SocketListener::bind(socket_file).map_err(|err| BeaverError::io(err, "while opening unix socket"))?;
+
             sock.listen_until(|target_name| {
                 self.get_target(target_name)
                     .and_then(|target| target.call_callback())
@@ -250,7 +263,11 @@ impl NinjaQuery {
 
 fn check_status(exit_status: ExitStatus, stderr: Option<&[u8]>) -> crate::Result<()> {
     if !exit_status.success() {
-        return Err(BeaverError::ProcessNonZeroExitStatus(exit_status, "ninja".into(), stderr.map(|b| String::from_utf8(b.to_vec()).unwrap())));
+        return Err(BeaverError::ProcessNonZeroExitStatus {
+            status: exit_status,
+            process: "ninja".into(),
+            error: stderr.map(|b| String::from_utf8(b.to_vec()).unwrap()),
+        });
     } else {
         return Ok(());
     }

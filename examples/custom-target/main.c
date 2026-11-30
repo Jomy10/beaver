@@ -5,12 +5,14 @@
 extern int test(void);
 
 int main(void) {
-  assert(test() == 1);
+    printf("Hello!\n");
 
-  #ifndef HAVE_SOME_LIB
-  printf("Macro should be defined\n");
-  exit(1);
-  #endif
+    assert(test() == 1);
 
-  return 0;
+    #ifndef HAVE_SOME_LIB
+    printf("Macro should be defined\n");
+    exit(1);
+    #endif
+
+    return 0;
 }

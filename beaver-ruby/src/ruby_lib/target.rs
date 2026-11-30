@@ -4,10 +4,10 @@ use beaver::BeaverError;
 use beaver::target::{Dependency, Target, TargetType};
 use beaver::target::params::{ArtifactType, CStd, CxxStd, ExecutableArtifactType, Language, LibraryArtifactType};
 use boar::BoasStr;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use globtree::GlobTree;
 use log::warn;
-use magnus::{Object, kwargs};
+use magnus::Object;
 use magnus::value::ReprValue;
 use utils::UnsafeSendable;
 
@@ -191,22 +191,21 @@ fn def_c_executable(args: magnus::RHash) -> Result<() /* TODO: TargetAccessor */
     Ok(())
 }
 
-fn parse_custom_artifact_entry(
+fn parse_custom_artifact_entry<'a>(
     name: &str,
-    base: &Utf8Path,
     artifact: &str,
-    path: &str,
-    artifacts: &mut Vec<(ArtifactType, Utf8PathBuf)>,
+    path: String,
+    artifacts: &mut Vec<(ArtifactType, String)>,
     extra_outputs: &mut Vec<String>,
 ) {
-    let path = base.join(path);
+    // let path = base.join(path);
     match ArtifactType::parse(artifact) {
         Ok(artifact) => {
             artifacts.push((artifact, path));
         },
         Err(_) => {
             warn!("'{artifact}' is not a valid artifact known to beaver. The custom target {name} will be rebuilt if it is missing, but you will not be able to link to it from other targets.");
-            extra_outputs.push(path.into_string())
+            extra_outputs.push(path)
         },
     }
 }
@@ -246,6 +245,7 @@ fn parse_custom_target(
         .with_alias("outputs", "artifacts")
         .with_arg("dependencies")
         .with_arg("std")
+        .with_arg("build") // already collected
         .parsed_from_hash(args)?;
 
     let lang = target_args.get::<ext::Language>("language")?.map(Into::into);
@@ -269,46 +269,28 @@ fn parse_custom_target(
     let name = target_args.get_required::<ext::StringOrSymbol>("name")?;
     let name = name.as_cow()?;
 
-    let mut artifacts: Vec<(ArtifactType, Utf8PathBuf)> = Vec::new();
+    let mut artifacts: Vec<(ArtifactType, String)> = Vec::new();
     let mut extra_outputs: Vec<String> = Vec::new();
 
     if let Some(val) = target_args.get_value("artifacts")? {
-        let Some(arr) = magnus::RArray::from_value(val) else {
-            return Err(BeaverRubyError::TryFromError(val.inspect(), "Array".into()));
+        let Some(hash) = magnus::RHash::from_value(val) else {
+            return Err(BeaverRubyError::TryFromError(val.inspect(), "Hash containing <artifact type>: <path>".into()));
         };
 
-        arr.into_iter().map(|v| {
-            if let Some(arr) = magnus::RArray::from_value(v) {
-                if arr.len() != 2 {
-                    Err(BeaverRubyError::TryFromError(v.inspect(), "Array of length 2 (artifact and path)".into()))
-                } else {
-                    let artifact: magnus::Value = arr.funcall("[]", (0,))?;
-                    let artifact = ext::StringOrSymbol::try_from(artifact)?;
-                    let path: magnus::Value = arr.funcall("[]", (1,))?;
-                    let path = ext::Path::try_from(path)?;
-                    parse_custom_artifact_entry(
-                        &name, proj.base_dir(),
-                        &artifact.as_cow()?,
-                        &path.as_str(),
-                        &mut artifacts, &mut extra_outputs
-                    );
-                    Ok(())
-                }
-            } else if v.respond_to("artifact", false)? && v.respond_to("path", false)? {
-                let artifact: magnus::Value = v.funcall("artifact", ())?;
-                let artifact = ext::StringOrSymbol::try_from(artifact)?;
-                let path: magnus::Value = v.funcall("path", ())?;
-                let path = ext::Path::try_from(path)?;
-                parse_custom_artifact_entry(
-                    &name, proj.base_dir(),
-                    &artifact.as_cow()?,
-                    &path.as_str(),
-                    &mut artifacts, &mut extra_outputs
-                );
-                Ok(())
-            } else {
-                Err(BeaverRubyError::TryFromError(v.inspect(), "an artifact and a path".into()))
-            }
+        hash.funcall::<_, _, magnus::Enumerator>("to_enum", ())?.into_iter().map(|kv| {
+            let arr = magnus::RArray::from_value(kv?).unwrap();
+            debug_assert!(arr.len() == 2);
+            let artifact: magnus::Value = arr.funcall("[]", (0,))?;
+            let artifact = ext::StringOrSymbol::try_from(artifact)?;
+            let path: magnus::Value = arr.funcall("[]", (1,))?;
+            let path = ext::Str::try_from(path)?;
+            parse_custom_artifact_entry(
+                &name,
+                &artifact.as_cow()?,
+                path.try_into()?,
+                &mut artifacts, &mut extra_outputs
+            );
+            Ok(())
         }).collect::<Result<(), BeaverRubyError>>()?;
     }
 
@@ -354,8 +336,52 @@ fn parse_custom_target(
                 let ruby = magnus::Ruby::get().unwrap();
                 let cflags = magnus::RArray::from_iter(cflags.iter().map(|v| ruby.str_new(v)));
                 let lflags = magnus::RArray::from_iter(lflags.iter().map(|v| ruby.str_new(v)));
-                let kw = kwargs!("base_dir" => base.as_str(), "build_dir" => build.as_str());
-                proc.call_proc(UnsafeSendable((cflags, lflags, kw))).map_err(BeaverRubyError::from)
+                // let kw = kwargs!("base_dir" => base.as_str(), "build_dir" => build.as_str());
+                // let mut args = Vec::new();
+                let params = unsafe { proc.proc_params()?.take() };
+                // match params.opt.len() {
+                //     0 => {},
+                //     1 => args.push(cflags.as_value()),
+                //     2 => args.extend_from_slice(&[cflags.as_value(), lflags.as_value()]),
+                //     3.. => {} // let ruby throw the error
+                // }
+
+                let is_base_param = |key: &magnus::Symbol| Ok::<bool, magnus::Error>(key.name()? == "base_dir");
+                let is_build_param = |key: &magnus::Symbol| Ok::<bool, magnus::Error>(key.name()? == "build_dir");
+
+                let key_hash = ruby.hash_new();
+                let mut keyp = params.keyreq.into_iter();
+                match (keyp.next(), keyp.next()) {
+                    (Some(key1), Some(key2)) => {
+                        if is_base_param(&key1)? && is_build_param(&key2)? {
+                            key_hash.aset(key1, base.as_str())?;
+                            key_hash.aset(key2, build.as_str())?;
+                        } else if is_base_param(&key2)? && is_build_param(&key1)? {
+                            key_hash.aset(key1, build.as_str())?;
+                            key_hash.aset(key2, base.as_str())?;
+                        }
+                    },
+                    (Some(key), None) | (None, Some(key)) => {
+                        if is_base_param(&key)? {
+                            key_hash.aset(key, base.as_str())?;
+                        } else if is_build_param(&key)? {
+                            key_hash.aset(key, build.as_str())?;
+                        }
+                    },
+                    (None, None) => {}
+                }
+
+                let kw = magnus::KwArgs(key_hash);
+
+                match params.opt.len() {
+                    0 => proc.call_proc(UnsafeSendable((kw,))),
+                    1 => proc.call_proc(UnsafeSendable((cflags, kw))),
+                    2 => proc.call_proc(UnsafeSendable((cflags, lflags, kw))),
+                    _ => return Err(BeaverRubyError::TooManyArguments {
+                        function_name: "proc".to_string(),
+                        expected: "cflags, linker_flags, build_dir:, base_dir:".to_string()
+                    })
+                }
             })?;
             Ok(())
         }
@@ -365,6 +391,7 @@ fn parse_custom_target(
 }
 
 fn custom_args(args: &[magnus::Value]) -> Result<(magnus::RHash, magnus::block::Proc), BeaverRubyError> {
+    let ruby = magnus::Ruby::get().unwrap();
     let args = magnus::scan_args::scan_args::<
         (),
         (),
@@ -374,7 +401,7 @@ fn custom_args(args: &[magnus::Value]) -> Result<(magnus::RHash, magnus::block::
         Option<magnus::block::Proc>
     >(args)?;
 
-    let Some(proc) = args.block.or_else(|| args.keywords.get("build")
+    let Some(proc) = args.block.or_else(|| args.keywords.get(ruby.to_symbol("build"))
         .and_then(|proc| magnus::block::Proc::from_value(proc)))
     else {
         return Err(BeaverRubyError::CustomTargetMissingBuild(args.keywords.get("name").map(|v| v.to_string()).unwrap_or("<unnamed>".to_string())))

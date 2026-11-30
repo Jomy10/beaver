@@ -94,7 +94,7 @@ pub static AR: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
 pub static CALLBACK: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
     Rule {
         name: "callback".into(),
-        command: "$beaver --internal callback target $name".into(),
+        command: "$beaver --internal callback $callback_socket $name".into(),
         description: Some("build $name".into()),
         deps: None,
         depfile: None,

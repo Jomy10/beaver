@@ -1,8 +1,6 @@
 use std::error::Error;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use beaver::target::Target;
 use beaver::target::params::Language;
 use camino::Utf8PathBuf;
 use integration_tests::{AssertIn, check_ok, default_beaver, expect_struct, expect_target, init_log};
@@ -12,9 +10,12 @@ use itertools::Itertools;
 fn parse() -> Result<(), Box<dyn Error>> {
     init_log();
 
+    let p = std::env::current_dir()?;
     let (bvr, rb, base_dir) = default_beaver("../examples/c-project/beaver.rb")?;
 
-    let main_c = std::path::absolute("../examples/c-project/src/main.c")?.canonicalize().unwrap().into_string().unwrap();
+    assert_eq!(p, std::env::current_dir().unwrap());
+    let main_c = std::fs::canonicalize("../examples/c-project/src/main.c").unwrap().into_string().unwrap();
+    dbg!(&main_c);
 
     let proj = bvr.get_project_by_name("MyProject");
     let proj = check_ok!(proj);
@@ -26,14 +27,14 @@ fn parse() -> Result<(), Box<dyn Error>> {
         targets().len() => 1
     );
 
-    let _target: Arc<Target> = expect_target!(proj, "HelloWorld",
+    expect_target!(proj, "HelloWorld",
         direct_dependencies().len() => 0,
         language() => Some(Language::C),
         detail().is_exe() => true,
         projid() => proj.id()
     );
 
-    bvr.finalize()?;
+    bvr.finalize().unwrap();
 
     assert_eq!(
         bvr.ninja_commands()?
@@ -47,7 +48,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
             .sorted()
             .collect::<Vec<String>>(),
     );
-    assert!(bvr.ninja_commands()?.contains(&main_c));
+    assert!(bvr.ninja_commands().unwrap().contains(&main_c));
 
     let exe_phony = &bvr.ninja_query(["MyProject:HelloWorld:exe"].into_iter())?[0];
     assert_eq!(exe_phony.input.rule, "phony");

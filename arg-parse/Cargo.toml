@@ -1,0 +1,9 @@
+[package]
+name = "arg-parse"
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+bon = { workspace = true }
+textwrap = { workspace = true, features = ["std", "smawk", "unicode-width"] }
+console = { workspace = true }

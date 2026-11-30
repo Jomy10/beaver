@@ -4,6 +4,7 @@ use std::sync::Arc;
 use beaver::target::{DependencyResolved, Target};
 use beaver::target::params::{Language, LibraryArtifactType};
 use integration_tests::{AssertIn, check_ok, default_beaver, expect_struct, expect_target, init_log};
+use itertools::Itertools;
 
 #[test]
 fn parse() -> Result<(), Box<dyn Error>> {
@@ -36,8 +37,8 @@ fn parse() -> Result<(), Box<dyn Error>> {
     );
 
     assert_eq!(
-        logger.artifacts().map(|a| a.as_library().unwrap()).collect::<Vec<LibraryArtifactType>>(),
-        vec![LibraryArtifactType::Staticlib, LibraryArtifactType::Dynlib]
+        logger.artifacts().sorted_by_key(|a| a.rank()).map(|a| a.as_library().unwrap()).collect::<Vec<LibraryArtifactType>>(),
+        vec![LibraryArtifactType::Staticlib, LibraryArtifactType::Dynlib].into_iter().sorted_by_key(|a| a.rank()).collect_vec()
     );
 
     let main_proj = bvr.get_project_by_name("MainProject");

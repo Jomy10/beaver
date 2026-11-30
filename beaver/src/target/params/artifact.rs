@@ -216,7 +216,7 @@ impl LibraryArtifactType {
 
     /// Lower rank means that the default artifact of a target will be
     /// that type, if it exists
-    pub(crate) fn rank(&self) -> u32 {
+    pub fn rank(&self) -> u32 {
         match self {
             LibraryArtifactType::Dynlib => 0,
             LibraryArtifactType::Staticlib => 1,

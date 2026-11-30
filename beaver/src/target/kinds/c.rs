@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -339,7 +338,7 @@ impl Target {
             let object_file = BoasStr::Arc(Arc::new(object_path.into_string()));
 
             builds.push(ninja::BuildStmt {
-                outputs: Cow::Owned(vec![object_file.clone()]),
+                outputs: Boa::Owned(vec![object_file.clone()]),
                 implicit_outputs: &[],
                 rule: cc_rule.clone(),
                 inputs: Boa::Owned(vec![Boas::Owned(source.to_string())]),
@@ -371,7 +370,7 @@ impl Target {
         match artifact {
             ArtifactType::Library(LibraryArtifactType::Dynlib) => builds.push(ninja::BuildStmt {
                 rule: link_rule.clone(),
-                outputs: Cow::Owned(vec![artifact_file.clone()]),
+                outputs: Boa::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
                 implicit: implicit_dependencies,
                 vars: Boa::Owned(vec![
@@ -381,7 +380,7 @@ impl Target {
             }),
             ArtifactType::Library(LibraryArtifactType::Staticlib) => builds.push(ninja::BuildStmt {
                 rule: ar_rule.clone(),
-                outputs: Cow::Owned(vec![artifact_file.clone()]),
+                outputs: Boa::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
                 implicit: implicit_dependencies,
                 vars: Boa::Borrowed(&[]),
@@ -389,7 +388,7 @@ impl Target {
             }),
             ArtifactType::Library(LibraryArtifactType::JSLib) => builds.push(ninja::BuildStmt {
                 rule: jslib_rule.unwrap().clone(),
-                outputs: Cow::Owned(vec![artifact_file.clone()]),
+                outputs: Boa::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
                 implicit: implicit_dependencies,
                 vars: Boa::Owned(vec![
@@ -402,7 +401,7 @@ impl Target {
             ArtifactType::Library(LibraryArtifactType::PkgConfig) => todo!(),
             ArtifactType::Executable(ExecutableArtifactType::Executable) => builds.push(ninja::BuildStmt {
                 rule: link_rule,
-                outputs: Cow::Owned(vec![artifact_file.clone()]),
+                outputs: Boa::Owned(vec![artifact_file.clone()]),
                 inputs: inputs.unwrap().clone(),
                 implicit: implicit_dependencies,
                 vars: Boa::Owned(vec![

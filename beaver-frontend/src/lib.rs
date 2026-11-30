@@ -2,32 +2,105 @@
 
 moduse!(error);
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use log::*;
-use beaver::{Beaver, BeaverError, OptimizationMode};
+use beaver::target::Target;
+use beaver::target::params::ArtifactType;
 use beaver_ruby::BeaverRubyContext;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use target_lexicon::Triple;
 use utils::moduse;
 use utils::path::IntoUtf8PathBuf;
 use utils::sync::OnceTake;
 
+pub use beaver::{Beaver, BeaverError, OptimizationMode};
+
+pub enum FrontendCommand<'a> {
+    Build {
+        targets: Option<Box<dyn Iterator<Item = &'a str> + 'a>>
+    },
+    Run {
+        target: Option<&'a str>,
+        args: Option<Box<dyn Iterator<Item = &'a str> + 'a>>
+    },
+    List,
+    Artifact {
+        target: &'a str,
+        artifact: Option<&'a str>,
+        display_artifact: bool,
+    }
+}
+
 pub fn beaver(
-    base_dir: Utf8PathBuf,
+    base_dir: impl IntoUtf8PathBuf,
     color_enabled: Option<bool>,
     target_triple: Triple,
     opt: OptimizationMode,
     debug: bool,
     verbose: bool,
 
-    script_file: Utf8PathBuf,
-    args: impl Iterator<Item = String>
+    script_file: impl AsRef<Path>,
+    args: impl Iterator<Item = String>,
+
+    subcommand: FrontendCommand<'_>,
 ) -> crate::Result<()> {
-    let (_bvr, _rb) = execute_beaver_script(base_dir, color_enabled, target_triple, opt, debug, verbose, script_file, args)?;
+    let (bvr, rb) = execute_beaver_script(base_dir, color_enabled, target_triple, opt, debug, verbose, script_file, args)?;
+
+    bvr.finalize()?;
+
+    match subcommand {
+        FrontendCommand::Build { targets } => {
+            if let Some(targets_iter) = targets {
+                bvr.build(&targets_iter
+                    .map(|target_name| bvr.get_target(target_name))
+                    .collect::<std::result::Result<Vec<Arc<Target>>, BeaverError>>()?)?;
+            } else {
+                bvr.build(&bvr.get_current_project()?.targets())?;
+            }
+        },
+        FrontendCommand::Run { target, args } => {
+            let target = if let Some(target) = target {
+                bvr.get_target(target)?
+            } else {
+                let proj = bvr.get_current_project()?;
+                proj.default_executable()
+                    .ok_or_else(|| Error::NoDefaultExecutable(proj.name().clone()))?
+            };
+
+            if let Some(args) = args {
+                bvr.run(target, args)?;
+            } else {
+                bvr.run(target, (&[] as &[&OsStr]).into_iter())?;
+            }
+        },
+        FrontendCommand::List => todo!(),
+        FrontendCommand::Artifact { target: target_name, artifact, display_artifact } => {
+            let target = bvr.get_target(target_name)?;
+            if let Some(artifact) = artifact {
+                let artifact = ArtifactType::parse(artifact)?;
+                let path = target.artifact_path(artifact)
+                    .ok_or_else(|| Error::NoArtifact(artifact.to_string(), target_name.to_string()))?;
+                print_artifact(display_artifact, artifact, path);
+            } else {
+                target.artifacts_and_paths().for_each(|(artifact, path)| {
+                    print_artifact(display_artifact, artifact, path);
+                });
+            }
+        }
+    }
+
+    unsafe { close(bvr, rb)? };
 
     Ok(())
+}
+
+fn print_artifact(display_artifact: bool, artifact: ArtifactType, path: &Utf8Path) {
+    if display_artifact {
+        print!("{} ", artifact);
+    }
+    println!("{}", path);
 }
 
 /// Initializes ruby and beaver
@@ -66,16 +139,21 @@ pub fn execute_beaver_script<'a>(
     return Ok(((*get_or_init_bvr)(None)?.clone(), rb));
 }
 
+pub fn ruby_version() -> crate::Result<String> {
+    beaver_ruby::version().map_err(Into::into)
+}
+
+pub fn send_socket(socket: &Utf8Path, data: &str) -> crate::Result<()> {
+    socket_listener::send(socket, data)
+        .map_err(|err| Error::SocketError(err))
+}
+
 /// This consumes the values inside of the Arc's. The user must make sure that
 /// the values are not used after calling this function.
 pub unsafe fn close(
     bvr: Arc<Beaver>,
     rb: Arc<BeaverRubyContext>
 ) -> crate::Result<()> {
-    debug!("Closing contexts. Reference counts are:");
-    debug!("Beaver: {}", Arc::strong_count(&bvr));
-    debug!("Ruby: {}", Arc::strong_count(&rb));
-
     // Close ruby -> it holds beaver, so we close this first
     let handle = unsafe { beaver_ruby::close(rb)? };
 

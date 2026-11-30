@@ -1,4 +1,4 @@
-use std::ffi::{self, OsString};
+use std::ffi::{OsStr, OsString};
 
 use crate::cache::CCVersion;
 use crate::target::flag_writer::FlagWriter;
@@ -42,19 +42,6 @@ use OptimizationMode::*;
 /// see: [Options That Control Optimization](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html)
 impl OptimizationMode {
     // Flags //
-//     pub fn cflags(&self) -> &[&str] {
-//         match self {
-//             Debug => &["-g", "-O0", "-DDEBUG"],
-//             Release => cflags_release.as_slice(),
-//         }
-//     }
-//
-//     pub fn linker_flags(&self) -> &[&str] {
-//         match self {
-//             Debug => &["-g", "-O0"],
-//             Release => linker_flags_release.as_slice()
-//         }
-//     }
     pub fn cflags(&self, cc_version: &CCVersion, out: &mut impl FlagWriter) {
         match self {
             Debug => {
@@ -116,7 +103,11 @@ impl OptimizationMode {
     }
 
     pub fn valid_identifiers() -> [&'static str; 2] {
-        [Self::Debug.lowercase_name(), Self::Release.lowercase_name()]
+        Self::valid_values().map(|v| v.lowercase_name())
+    }
+
+    pub const fn valid_values() -> [OptimizationMode; 2] {
+        [Self::Debug, Self::Release]
     }
 }
 
@@ -144,9 +135,15 @@ impl Into<String> for OptimizationMode {
     }
 }
 
-impl Into<ffi::OsString> for OptimizationMode {
+impl Into<OsString> for OptimizationMode {
     fn into(self) -> OsString {
         OsString::from(self.lowercase_name())
+    }
+}
+
+impl Into<&'static OsStr> for OptimizationMode {
+    fn into(self) -> &'static OsStr {
+        &OsStr::new(self.lowercase_name())
     }
 }
 

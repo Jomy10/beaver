@@ -4,7 +4,7 @@ use std::fs;
 use std::io::IsTerminal;
 use std::sync::{Arc, OnceLock};
 use std::sync::nonpoison::{RwLock, RwLockReadGuard};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
@@ -34,7 +34,8 @@ pub struct Beaver {
     optimization_mode: OptimizationMode,
     pub(crate) debug: bool,
     pub(crate) verbose: bool,
-    pub(crate) enable_unix_socket: AtomicBool,
+    pub(crate) unix_socket_file: OnceLock<Utf8PathBuf>,
+    // pub(crate) enable_unix_socket: AtomicBool,
     temp_dir: OnceLock<Utf8PathBuf>,
     /// The amount of threads to use for external build systems (default: 1)
     pub(crate) external_depth: u32,
@@ -69,9 +70,9 @@ impl Beaver {
 
         set_target_triple(target_triple);
 
-        let cache_dir = build_dir.join("beaver.cache");
-        trace!("cache dir = {cache_dir:?}");
-        let cache = Arc::new(Cache::load(cache_dir.into_std_path_buf()));
+        let cache_file = build_dir.join("beaver.cache");
+        trace!("cache file = {cache_file:?}");
+        let cache = Arc::new(Cache::load(cache_file.into_std_path_buf()));
 
         Ok(Arc::new(Self {
             projects: RwLock::new(Vec::new()),
@@ -84,7 +85,7 @@ impl Beaver {
             optimization_mode: opt,
             debug,
             verbose,
-            enable_unix_socket: AtomicBool::new(false),
+            unix_socket_file: OnceLock::new(),
             temp_dir: OnceLock::new(),
             external_depth: 1,
             commands: Commands::new(),
@@ -114,6 +115,8 @@ impl Beaver {
             let tempdir = std::env::temp_dir();
             let tempdir = tempdir.join(format!("bvr-tmp-{}", uuid::Uuid::new_v4()));
             let tempdir = Utf8PathBuf::try_from(tempdir).map_err(|err| BeaverError::NonUTF8Path(Box::new(err)))?;
+
+            assert!(!tempdir.exists());
 
             let mut dirb = fs::DirBuilder::new();
             #[cfg(unix)]
@@ -229,6 +232,9 @@ impl Beaver {
         let Some(exe) = target.artifact_path(ArtifactType::Executable(ExecutableArtifactType::Executable)) else {
             return Err(BeaverError::TargetNotExecutable(target.name.to_string()));
         };
+
+        trace!("Running {}", exe);
+
         let mut proc = std::process::Command::new(&exe)
             .args(args)
             .spawn()
@@ -236,7 +242,11 @@ impl Beaver {
 
         let stat = proc.wait().map_err(|err| BeaverError::io(err, "while running target"))?;
         if !stat.success() {
-            return Err(BeaverError::ProcessNonZeroExitStatus(stat, Cow::Owned(exe.to_string()), None))
+            return Err(BeaverError::ProcessNonZeroExitStatus {
+                status: stat,
+                process: Cow::Owned(exe.to_string()),
+                error: None
+            })
         }
 
         Ok(())
@@ -254,6 +264,9 @@ impl Beaver {
     /// Can be skipped on error.
     pub fn close(self) -> crate::Result<()> {
         self.cache.save()?;
+        if let Some(tmpdir) = self.temp_dir.get() {
+            std::fs::remove_dir_all(tmpdir).map_err(|err| BeaverError::io(err, "while removing tempdir"))?;
+        }
         Ok(())
     }
 }

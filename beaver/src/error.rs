@@ -14,8 +14,12 @@ pub enum BeaverError {
     #[error("IO Error{}: {}", .1.as_ref().map(|msg| format!(" {msg}")).unwrap_or("".to_string()), .0)]
     Io(io::Error, Option<Cow<'static, str>>),
 
-    #[error("Process {} exited with non-zero exit code {}{}", .1, .0, match .2 { None => "", Some(err) => ": {err}" })]
-    ProcessNonZeroExitStatus(ExitStatus, Cow<'static, str>, Option<String>),
+    #[error("Process {} exited with non-zero exit code {}{}", .process, .status, match .error { None => "".to_string(), Some(err) => format!(": {err}") })]
+    ProcessNonZeroExitStatus {
+        process: Cow<'static, str>,
+        status: ExitStatus,
+        error: Option<String>,
+    },
 
     // Acess
     #[error("No project with id {0}")]

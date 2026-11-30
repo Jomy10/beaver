@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::fmt::Write;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -87,7 +88,7 @@ pub fn default_beaver(script: impl AsRef<Path>)
         Arc<Beaver>,
         Arc<BeaverRubyContext>,
         PathBuf
-    ), Box<dyn std::error::Error>>
+    ), Box<dyn Error>>
 {
     let temp_dir = tempdir::TempDir::new(&format!("beaver_test_{}", uuid::Uuid::new_v4()))?;
     let base_dir = temp_dir.path();
@@ -98,7 +99,7 @@ pub fn default_beaver(script: impl AsRef<Path>)
         Triple::host(),
         OptimizationMode::Debug,
         true, true,
-        script,
+        script.as_ref().canonicalize()?,
         [].into_iter()
     )?;
 
@@ -110,7 +111,7 @@ pub fn default_beaver_with_args(script: impl AsRef<Path>, args: impl Iterator<It
         Arc<Beaver>,
         Arc<BeaverRubyContext>,
         PathBuf
-    ), Box<dyn std::error::Error>>
+    ), Box<dyn Error>>
 {
     let temp_dir = tempdir::TempDir::new(&format!("beaver_test_{}", uuid::Uuid::new_v4()))?;
     let base_dir = temp_dir.path();
@@ -121,7 +122,7 @@ pub fn default_beaver_with_args(script: impl AsRef<Path>, args: impl Iterator<It
         Triple::host(),
         OptimizationMode::Debug,
         true, true,
-        script,
+        script.as_ref().canonicalize()?,
         args
     )?;
 

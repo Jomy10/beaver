@@ -41,6 +41,11 @@ pub enum BeaverRubyError {
         arg_name: String,
         function_name: String
     },
+    #[error("Too many arguments passed to {function_name}, expected {expected}")]
+    TooManyArguments {
+        function_name: String,
+        expected: String
+    },
 
     #[error("Custom target {0} is missing the build function")]
     CustomTargetMissingBuild(String),

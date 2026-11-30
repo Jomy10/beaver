@@ -4,6 +4,7 @@ use std::sync::Arc;
 use beaver::target::{DependencyResolved, Target};
 use beaver::target::params::{Language, LibraryArtifactType};
 use integration_tests::{AssertIn, check_ok, default_beaver, expect_struct, expect_target, init_log};
+use itertools::Itertools;
 
 #[test]
 fn parse() -> Result<(), Box<dyn Error>> {
@@ -28,8 +29,8 @@ fn parse() -> Result<(), Box<dyn Error>> {
     );
 
     assert_eq!(
-        target.artifacts().map(|a| a.as_library().unwrap()).collect::<Vec<_>>(),
-        vec![LibraryArtifactType::Staticlib, LibraryArtifactType::Dynlib]
+        target.artifacts().sorted_by_key(|a| a.rank()).map(|a| a.as_library().unwrap()).collect::<Vec<_>>(),
+        vec![LibraryArtifactType::Staticlib, LibraryArtifactType::Dynlib].into_iter().sorted_by_key(|a| a.rank()).collect_vec()
     );
 
     let exe: Arc<Target> = expect_target!(proj, "MyExecutable",

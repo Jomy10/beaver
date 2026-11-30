@@ -214,6 +214,7 @@ fn sh(args: &[magnus::Value]) -> Result<(), magnus::Error> {
 
     let console_style = console::Style::new().fg(console::Color::Color256(8));
 
+    let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
     let mut process = if args.splat.len() == 0 {
         // We puts on the ruby stdout, so that buffering applies consistently
         let _: magnus::Value = ruby.class_object().funcall("warn", (format!("{}", console_style.apply_to(&args.required.0)),))?;
@@ -221,6 +222,7 @@ fn sh(args: &[magnus::Value]) -> Result<(), magnus::Error> {
         // eprintln!("{}", );
 
         Command::new(tools::SH.get())
+            .current_dir(unsafe { script_dir.as_str()? })
             .args(["-c", &args.required.0])
             .spawn()
             .map_err(|err| BeaverRubyError::Io(err, None))
@@ -252,6 +254,7 @@ fn sh(args: &[magnus::Value]) -> Result<(), magnus::Error> {
         // eprintln!("{}", console_style.apply_to(cmd_str));
 
         Command::new(cmd)
+            .current_dir(unsafe { script_dir.as_str()? })
             .args(args)
             .spawn()
             .map_err(|err| BeaverRubyError::Io(err, None))

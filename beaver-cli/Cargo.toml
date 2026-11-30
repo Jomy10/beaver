@@ -1,6 +1,6 @@
 [package]
 name = "beaver-cli"
-version = "4.3.0"
+version = "5.0.0"
 edition.workspace = true
 authors.workspace = true
 
@@ -9,21 +9,16 @@ name = "beaver"
 path = "src/main.rs"
 
 [dependencies]
-clap = { workspace = true, features = ["cargo"] }
-console = { workspace =  true }
-lazy_static = { workspace = true }
-log = { workspace = true }
-env_logger = { workspace = true }
+# clap = { workspace = true }
+console = { workspace = true }
 colog = { workspace = true }
-colored = { workspace = true }
-target-lexicon = {  workspace = true }
-beaver = { path = "../beaver" }
-beaver-ruby = { path = "../beaver-ruby" }
+target-lexicon = { workspace = true }
+log = { workspace = true }
+camino = { workspace = true }
 
-[build-dependencies]
-const-gen = { workspace = true }
-toml = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+beaver-frontend = { path = "../beaver-frontend" }
+arg-parse = { path = "../arg-parse" }
 
 [dev-dependencies]
 regex = { workspace = true }
+tempdir = { workspace = true }
