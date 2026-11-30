@@ -1,4 +1,4 @@
-#![feature(oneshot_channel, sync_nonpoison, nonpoison_mutex)]
+#![feature(oneshot_channel, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock)]
 
 use utils::moduse;
 

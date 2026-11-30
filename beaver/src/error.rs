@@ -135,6 +135,8 @@ pub enum BeaverError {
     CouldntDetectCxxStdLib(Cow<'static, str>),
     #[error("Couldn't detect cc version: {0}")]
     CouldntDetectCCVersion(Cow<'static, str>),
+    #[error("Couldn't set variable {0}: {1}")]
+    VarCacheResult(String, Box<dyn std::error::Error + Send + Sync + 'static>),
 
     // Commands
     #[error("No command called {0}")]

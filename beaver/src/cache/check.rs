@@ -22,13 +22,13 @@ impl Check {
     }
 
     pub fn cxx_stdlib(&self, cxx: &Utf8Path) -> crate::Result<CxxStdLib> {
-        self.cache.get_or_probe(cxx, "stdlib", || {
+        self.cache.get_or_probe_compiler_entry(cxx, "stdlib", || {
             CxxStdLib::detect(cxx, &[])
         }, None)
     }
 
     pub fn version(&self, cc: &Utf8Path) -> crate::Result<CCVersion> {
-        self.cache.get_or_probe(cc, "version", || {
+        self.cache.get_or_probe_compiler_entry(cc, "version", || {
             CCVersion::detect(cc)
         }, None)
     }

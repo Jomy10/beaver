@@ -1,9 +1,9 @@
 use std::mem::MaybeUninit;
-use std::ops::DerefMut;
+use std::ops::{Deref, DerefMut};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::nonpoison::Mutex;
+use std::sync::nonpoison::{Mutex, RwLock, RwLockReadGuard};
 use std::sync::{Arc, OnceLock, Weak, mpsc, oneshot};
 use std::thread::{JoinHandle, ThreadId};
 
@@ -20,6 +20,7 @@ type JobSender = mpsc::Sender<Job>;
 type BvrInit = Arc<Box<dyn Fn(Option<&Utf8Path>) -> Result<Arc<Beaver>, BeaverError> + Send + Sync>>;
 
 pub struct BeaverRubyContext {
+    script_file: RwLock<Option<Utf8PathBuf>>,
     build_dir: OnceLock<Utf8PathBuf>,
     get_or_init_bvr: BvrInit,
     ruby_thread: Option<JoinHandle<()>>,
@@ -100,6 +101,7 @@ impl BeaverRubyContext {
 
         let thread_id = worker.thread().id();
         let ctx = Arc::new(BeaverRubyContext {
+            script_file: RwLock::new(None),
             build_dir: OnceLock::new(),
             get_or_init_bvr,
             ruby_thread: Some(worker),
@@ -170,19 +172,26 @@ impl BeaverRubyContext {
 
     /// Execute a ruby script
     pub fn execute_script(&self, file: impl AsRef<Path>) -> Result<(), BeaverRubyError> {
-        let file_path = std::path::absolute(file)
-            .map_err(|err| BeaverRubyError::io(err, "while getting absolute path to beaver script file"))?;
+        let file_path = Utf8PathBuf::try_from(std::path::absolute(file)
+            .map_err(|err| BeaverRubyError::io(err, "while getting absolute path to beaver script file"))?)?;
 
         trace!("Executing {file_path:?}");
 
         get_ctx().block_on(|| {
+            {
+                let mut guard = self.script_file.write();
+                *guard = Some(file_path.clone());
+            }
+
             let ruby = magnus::Ruby::get()?;
 
-            ruby.script(file_path.file_name()
-                .map_or("beaver", |str| str.to_str().unwrap_or("beaver"))
-            );
-            let _: magnus::Value = ruby.module_kernel().funcall("load", (file_path,))?;
-            // ruby.require(file_path)?;
+            ruby.script(file_path.file_name().unwrap_or("beaver"));
+            let _: magnus::Value = ruby.module_kernel().funcall("load", (file_path.as_str(),))?;
+
+            {
+                let mut guard = self.script_file.write();
+                *guard = None;
+            }
 
             Ok::<(), BeaverRubyError>(())
         })
@@ -219,6 +228,20 @@ impl BeaverRubyContext {
 
     pub(crate) fn args(&self) -> impl DerefMut<Target = Vec<Option<String>>> {
         self.args.lock()
+    }
+
+    pub(crate) fn script_file(&self) -> OptionRwLockDeref<'_, Utf8PathBuf> {
+        OptionRwLockDeref(self.script_file.read())
+    }
+}
+
+pub(crate) struct OptionRwLockDeref<'a, T>(RwLockReadGuard<'a, Option<T>>);
+
+impl<'a, T> Deref for OptionRwLockDeref<'a, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.as_ref().unwrap()
     }
 }
 

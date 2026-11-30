@@ -98,6 +98,10 @@ impl Beaver {
         self.optimization_mode
     }
 
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
     pub fn check(&self) -> &Check {
         &self.check
     }

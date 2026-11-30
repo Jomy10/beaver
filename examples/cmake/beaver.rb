@@ -1,5 +1,6 @@
 build_dir "build"
 
+# TODO: fetch
 if !Dir.exist? "flatbuffers"
   puts "Cloning flatbuffers..."
   sh "git clone https://github.com/google/flatbuffers"

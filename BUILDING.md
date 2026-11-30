@@ -1,5 +1,9 @@
 # Building
 
+To build beaver, linking to ruby dynamically. The ruby version picked will be the
+one available from PATH. Any other ruby release with the same minor version will
+work with this executable.
+
 ```sh
 cargo build --release
 ```

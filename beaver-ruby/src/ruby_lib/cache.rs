@@ -1,65 +1,97 @@
 // TODO: reimplement
 
-use crate::BeaverRubyError;
+use camino::Utf8PathBuf;
+use magnus::Module;
+use magnus::value::ReprValue;
 
-// use std::path::PathBuf;
-//
-// use magnus::{IntoValue, RString};
-// use magnus::value::ReprValue;
-// use log::*;
-//
-// use crate::BeaverRubyError;
-//
-// /// Check if any of the files changed since the last invocation of this command
-// fn files_changed(ruby: &magnus::Ruby, args: &[magnus::Value]) -> Result<bool, magnus::Error> {
-//     let caller_location: magnus::RArray = ruby.module_kernel().funcall("caller_locations", (0,))?;
-//     let flattened_locations: magnus::RString = caller_location.funcall("to_s", ())?;
-//
-//     let mut files: Vec<PathBuf> = args.iter()
-//         .map(|arg| RString::from_value(*arg)
-//             .ok_or(BeaverRubyError::IncompatibleType(*arg, "String"))
-//             .and_then(|rstr| rstr.to_string().map_err(|err| BeaverRubyError::from(err)))
-//             .map(|str| PathBuf::from(str))
-//         )
-//         .collect::<Result<_, _>>()?;
-//     for i in (0..(files.len())).rev() {
-//         let file = &files[i];
-//         if !file.exists() {
-//             warn!("File {:?} doesn't exist, it will be ignored in `files_changed`", &file);
-//             files.remove(i);
-//         }
-//     }
-//
-//     let ctx = &crate::CTX.get().unwrap();
-//
-//     ctx.context().files_changed(flattened_locations.to_string()?, files)
-//         .map_err(|err| BeaverRubyError::from(err).into())
-// }
-//
-// fn store(var_name: magnus::RString, val: magnus::value::Value) -> Result<(), magnus::Error> {
-//     let context = &crate::CTX.get().unwrap().context();
-//     let var_name = unsafe { var_name.as_str()? };
-//     let val: magnus::RString = val.funcall("to_s", ())?;
-//     let val = unsafe { val.as_str()? };
-//     context.store(var_name, val)
-//         .map_err(|err| BeaverRubyError::from(err).into())
-// }
-//
-// fn get(ruby: &magnus::Ruby, var_name: magnus::RString) -> Result<magnus::value::Value, magnus::Error> {
-//     let context = &crate::CTX.get().unwrap().context();
-//     let var_name = unsafe { var_name.as_str()? };
-//     context.get(var_name)
-//         .map_err(|err| BeaverRubyError::from(err).into())
-//         .map(|val| match val {
-//             Some(str) => ruby.str_new(&str).into_value_with(&ruby),
-//             None => ruby.qnil().into_value_with(&ruby)
-//         })
-// }
+use crate::{BeaverRubyError, ext, get_ctx};
 
-pub fn register(_ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
-//     ruby.define_global_function("files_changed", magnus::function!(files_changed, -1))?;
-//     ruby.define_global_function("store", magnus::function!(store, 2))?;
-//     ruby.define_global_function("get", magnus::function!(get, 1))?;
-//
+fn files_changed(ruby: &magnus::Ruby, files: &[magnus::Value]) -> Result<bool, magnus::Error> {
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let caller_location: magnus::RArray = ruby.module_kernel().funcall("caller_locations", (0,))?;
+    let flattened_locations = caller_location.to_string();
+
+    let cache = bvr.cache();
+    cache.files_changed_in_context(
+        flattened_locations,
+        files.into_iter()
+            .map(|f| ext::Path::try_from(*f).map(Into::<Utf8PathBuf>::into))
+            .collect::<Result<Vec<Utf8PathBuf>, BeaverRubyError>>()?
+            .into_iter()
+    ).map_err(BeaverRubyError::from)
+    .map_err(Into::into)
+}
+
+fn store(ruby: &magnus::Ruby, var_name: magnus::RString, val: magnus::Value) -> Result<(), magnus::Error> {
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let script_file = ctx.script_file();
+
+    let marshal: magnus::Value = ruby.class_object().const_get("Marshal")?;
+    let serialized_value: magnus::RString = marshal.funcall("dump", (val,))?;
+
+    let cache = bvr.cache();
+    cache.set_user_var(&script_file, unsafe { var_name.as_str()? }, unsafe { serialized_value.as_str()? })
+        .map_err(BeaverRubyError::from)
+        .map_err(Into::into)
+}
+
+fn get(ruby: &magnus::Ruby, var_name: magnus::RString) -> Result<Option<magnus::Value>, magnus::Error> {
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let script_file = ctx.script_file();
+
+    let marshal: magnus::Value = ruby.class_object().const_get("Marshal")?;
+
+    let cache = bvr.cache();
+    let var: Option<String> = cache.get_user_var(&script_file, unsafe { var_name.as_str()? })
+        .map_err(BeaverRubyError::from)?;
+
+    var.map(|v| marshal.funcall("load", (v,))).transpose()
+}
+
+fn get_or_store(ruby: &magnus::Ruby, var_name: magnus::RString, val: magnus::Value) -> Result<magnus::Value, magnus::Error> {
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let script_file = ctx.script_file();
+
+    let marshal: magnus::Value = ruby.class_object().const_get("Marshal")?;
+
+    let cache = bvr.cache();
+    let val_se = if let Some(proc) = magnus::block::Proc::from_value(val) {
+        cache.get_or_set_user_variable(
+            &script_file,
+            unsafe { var_name.as_str()? },
+            move || {
+                let res: magnus::Value = proc.call(())?;
+                let val: magnus::RString = marshal.funcall("dump", (res,))?;
+                Ok::<String, BeaverRubyError>(val.to_string()?)
+            }
+        ).map_err(BeaverRubyError::from)?
+    } else {
+        cache.get_or_set_user_variable(
+            &script_file,
+            unsafe { var_name.as_str()? },
+            move || {
+                let res: magnus::RString = marshal.funcall("dump", (val,))?;
+                Ok::<String, BeaverRubyError>(res.to_string()?)
+            }
+        ).map_err(BeaverRubyError::from)?
+    };
+
+    marshal.funcall("load", (val_se,))
+}
+
+pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
+    ruby.define_global_function("files_changed", magnus::function!(files_changed, -1))?;
+    ruby.define_global_function("store", magnus::function!(store, 2))?;
+    ruby.define_global_function("get", magnus::function!(get, 1))?;
+    ruby.define_global_function("get_or_store", magnus::function!(get_or_store, 2))?;
+
     Ok(())
 }
