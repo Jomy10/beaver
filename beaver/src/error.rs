@@ -7,6 +7,7 @@ use boar::BoasStr;
 use target_lexicon::OperatingSystem;
 use utils::path::BoxIntoUtf8PathError;
 
+use crate::phase_hook::Phase;
 use crate::target::params::{ArtifactType, Language, LibraryArtifactType};
 
 #[derive(Debug, thiserror::Error)]
@@ -119,8 +120,8 @@ pub enum BeaverError {
     InvalidOptimizationMode(String),
 
     // Phase
-    #[error("Invalid phase {0}")]
-    InvalidPhase(String),
+    #[error("Invalid phase step {0}")]
+    InvalidPhaseStep(String),
 
     // Glob
     #[error("Error parsing globs: {0}")]
@@ -145,6 +146,10 @@ pub enum BeaverError {
     CommandAlreadyCalled(String),
     #[error("Error executing command {0}: {1}")]
     CommandError(String, Box<dyn std::error::Error + Send + Sync>),
+
+    // PhaseHooks
+    #[error("Error while running {0} hook: {1}")]
+    HookError(Phase, Box<dyn std::error::Error + Send + Sync>),
 
     // Custom target
     #[error("Error building custom target {0}: {1}")]

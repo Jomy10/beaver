@@ -16,6 +16,7 @@ use crate::BeaverError;
 use crate::cache::{Cache, Check};
 use crate::command::{Command, Commands};
 use crate::optimization_mode::OptimizationMode;
+use crate::phase_hook::{Phase, PhaseHooks, PhaseStep};
 use crate::project::Project;
 use crate::target::Target;
 use crate::target::params::{ArtifactType, ExecutableArtifactType};
@@ -29,6 +30,7 @@ pub struct Beaver {
     check: Check,
     color_enabled: bool,
     base_dir: Utf8PathBuf,
+    base_build_dir: Utf8PathBuf,
     /// base_dir/build/platform/etc
     build_dir: Utf8PathBuf,
     optimization_mode: OptimizationMode,
@@ -41,13 +43,14 @@ pub struct Beaver {
     pub(crate) external_depth: u32,
 
     commands: Commands,
+    hooks: PhaseHooks,
 }
 
 impl Beaver {
     // Init //
     pub fn new(
         base_dir: impl IntoUtf8PathBuf,
-        build_dir: impl AsRef<Utf8Path>,
+        build_dir: impl IntoUtf8PathBuf,
         color_enabled: Option<bool>,
         target_triple: Triple,
         opt: OptimizationMode,
@@ -55,7 +58,7 @@ impl Beaver {
         verbose: bool
     ) -> crate::Result<Arc<Self>> {
         trace!("Initializing beaver...");
-        let build_dir = build_dir.as_ref();
+        let build_dir = build_dir.into_utf8_path_buf()?;
         let objects_build_dir = build_dir
             .join(opt.lowercase_name())
             .join(target_triple.to_string());
@@ -81,6 +84,7 @@ impl Beaver {
             check: Check::new(cache),
             color_enabled: color_enabled.unwrap_or_else(|| std::io::stdout().is_terminal()),
             base_dir: base_dir,
+            base_build_dir: build_dir,
             build_dir: objects_build_dir,
             optimization_mode: opt,
             debug,
@@ -89,6 +93,7 @@ impl Beaver {
             temp_dir: OnceLock::new(),
             external_depth: 1,
             commands: Commands::new(),
+            hooks: PhaseHooks::new()
         }))
     }
 
@@ -114,6 +119,10 @@ impl Beaver {
         &self.base_dir
     }
 
+    pub fn base_build_dir(&self) -> &Utf8Path {
+        &self.base_build_dir
+    }
+
     pub(crate) fn temp_dir(&self) -> crate::Result<&Utf8Path> {
         self.temp_dir.get_or_try_init(|| {
             let tempdir = std::env::temp_dir();
@@ -129,6 +138,10 @@ impl Beaver {
 
             Ok(tempdir)
         }).map(|v| v.as_path())
+    }
+
+    pub fn hooks(&self) -> &PhaseHooks {
+        &self.hooks
     }
 
     // Targets & projects //
@@ -227,6 +240,8 @@ impl Beaver {
 
     /// Run a target (if it is executable)
     pub fn run<AS: AsRef<OsStr>>(&self, target: Arc<Target>, args: impl Iterator<Item = AS>) -> crate::Result<()> {
+        self.hooks().run(Phase::Pre, PhaseStep::Run)?;
+
         self.build(&[target.clone()])?;
 
         if !target.artifacts().contains(&ArtifactType::Executable(ExecutableArtifactType::Executable)) {
@@ -252,6 +267,8 @@ impl Beaver {
                 error: None
             })
         }
+
+        self.hooks().run(Phase::Post, PhaseStep::Run)?;
 
         Ok(())
     }

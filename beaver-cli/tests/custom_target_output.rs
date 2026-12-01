@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[test]
-fn main() {
+fn test() {
     let dir = tempdir::TempDir::new("bvr-test-custom").unwrap();
     let cwd = std::path::absolute(std::env::current_dir().unwrap()).unwrap();
     let exe = cwd.join(env!("CARGO_BIN_EXE_beaver"));

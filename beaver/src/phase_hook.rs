@@ -1,36 +1,71 @@
+use std::sync::nonpoison::Mutex;
+
+use log::*;
+
 use crate::BeaverError;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Phase {
-    Build,
-    Run,
-    Clean,
+pub type PhaseHook = Box<dyn FnOnce() -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send>;
+
+pub struct PhaseHooks {
+    hooks: Mutex<[[Vec<PhaseHook>; 2]; 2]>
 }
 
-impl TryFrom<&str> for Phase {
+impl PhaseHooks {
+    pub(crate) fn new() -> Self {
+        Self {
+            hooks: Mutex::new([[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]])
+        }
+    }
+
+    pub fn run(&self, phase: Phase, step: PhaseStep) -> crate::Result<()> {
+        let mut hooks = self.hooks.lock();
+        let hooks = &mut hooks[phase as usize];
+        let step_hooks = &mut hooks[step as usize];
+        trace!("Running {} {} hooks", step_hooks.len(), phase.as_ref());
+        for hook in step_hooks.drain(..) {
+            hook().map_err(|err| BeaverError::HookError(phase, err))?;
+        }
+        Ok(())
+    }
+
+    pub fn add_hook(&self, phase: Phase, step: PhaseStep, hook: PhaseHook) {
+        let mut hooks = self.hooks.lock();
+        let hooks = &mut hooks[phase as usize];
+        let step_hooks = &mut hooks[step as usize];
+        step_hooks.push(hook);
+    }
+}
+
+#[derive(Clone, Copy, Debug, strum::AsRefStr, strum::Display)]
+#[repr(usize)]
+#[strum(serialize_all = "kebab_case")]
+pub enum Phase {
+    Pre,
+    Post
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum PhaseStep {
+    Build,
+    Run,
+}
+
+impl TryFrom<&str> for PhaseStep {
     type Error = BeaverError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value {
-            "build" => Ok(Phase::Build),
-            "run" => Ok(Phase::Run),
-            "clean" => Ok(Phase::Clean),
-            _ => Err(BeaverError::InvalidPhase(value.to_string()))
+            "build" => Ok(PhaseStep::Build),
+            "run" => Ok(PhaseStep::Run),
+            _ => Err(BeaverError::InvalidPhaseStep(value.to_string()))
         }
     }
 }
 
-pub type PhaseHook = Box<dyn FnOnce() -> Result<(), Box<dyn std::error::Error>> + Send>;
-
-pub(crate) struct PhaseHooks(pub Vec<PhaseHook>);
-
 impl std::fmt::Debug for PhaseHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_fmt(format_args!("PhaseHooks(hooks: {})", self.0.len()))
+        let hooks = self.hooks.lock();
+        f.write_fmt(format_args!("PhaseHooks(pre: {}, post: {})", hooks[Phase::Pre as usize].len(), hooks[Phase::Post as usize].len()))
     }
-}
-
-pub enum PhaseHookTrigger {
-    Post,
-    Pre
 }

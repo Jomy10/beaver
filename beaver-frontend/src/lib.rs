@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use beaver::target::Target;
 use beaver::target::params::ArtifactType;
 use beaver_ruby::BeaverRubyContext;
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use target_lexicon::Triple;
 use utils::moduse;
 use utils::path::IntoUtf8PathBuf;
@@ -35,6 +35,7 @@ pub enum FrontendCommand<'a> {
 
 pub fn beaver(
     base_dir: impl IntoUtf8PathBuf,
+    build_dir: Option<Utf8PathBuf>,
     color_enabled: Option<bool>,
     target_triple: Triple,
     opt: OptimizationMode,
@@ -46,7 +47,7 @@ pub fn beaver(
 
     subcommand: FrontendCommand<'_>,
 ) -> crate::Result<()> {
-    let (bvr, rb) = execute_beaver_script(base_dir, color_enabled, target_triple, opt, debug, verbose, script_file, args)?;
+    let (bvr, rb) = execute_beaver_script(base_dir, build_dir, color_enabled, target_triple, opt, debug, verbose, script_file, args)?;
 
     bvr.finalize()?;
 
@@ -106,6 +107,7 @@ fn print_artifact(display_artifact: bool, artifact: ArtifactType, path: &Utf8Pat
 /// Initializes ruby and beaver
 pub fn execute_beaver_script<'a>(
     base_dir: impl IntoUtf8PathBuf + 'a,
+    build_dir: Option<Utf8PathBuf>,
     color_enabled: Option<bool>,
     target_triple: Triple,
     opt: OptimizationMode,
@@ -118,10 +120,11 @@ pub fn execute_beaver_script<'a>(
     let bvr: OnceLock<Arc<Beaver>> = OnceLock::new();
 
     let base_dir = base_dir.into_utf8_path_buf().map_err(|err| crate::Error::NonUTF8Path(err))?;
+    let base_dir2 = base_dir.clone();
     let init_fn = OnceTake::new(move |build_dir: Option<&Utf8Path>| {
-        let build_dir = base_dir.join(build_dir.map(|s| s.as_str()).unwrap_or("build"));
+        let build_dir = base_dir2.join(build_dir.map(|s| s.as_str()).unwrap_or("build"));
         Beaver::new(
-            base_dir,
+            base_dir2,
             build_dir,
             color_enabled,
             target_triple,
@@ -133,7 +136,7 @@ pub fn execute_beaver_script<'a>(
         bvr.get_or_try_init(|| init_fn.take().unwrap()(build_dir)).cloned()
     }));
 
-    let rb = BeaverRubyContext::new(get_or_init_bvr.clone(), args)?;
+    let rb = BeaverRubyContext::new(get_or_init_bvr.clone(), base_dir, build_dir, args)?;
     rb.execute_script(script_file)?;
 
     return Ok(((*get_or_init_bvr)(None)?.clone(), rb));

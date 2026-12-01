@@ -1,14 +1,15 @@
 build_dir "build"
 
+puts "build dir: #{build_dir}"
+
+# TODO: replace pre "clean" with add_clean_list
+
 # Run before building
 pre "build" do
   puts "Generating header..."
-  Dir.mkdir("build/generated") unless Dir.exist?("build/generated")
-  File.write("build/generated/generated.h", "#define TEXT_MACRO \"I AM GENERATED\"")
-end
-
-pre "clean" do
-  File.delete("build/generated/generated.h")
+  generated_dir = File.join(build_dir, "generated")
+  Dir.mkdir(generated_dir) unless Dir.exist?(generated_dir)
+  File.write(File.join(generated_dir, "generated.h"), "#define TEXT_MACRO \"I AM GENERATED\"")
 end
 
 post "build" do
@@ -18,7 +19,7 @@ end
 Project(name: "MyProject")
 
 C::Executable(
-  name: "ExeUsingGeneretedFile",
+  name: "ExeUsingGeneratedFile",
   sources: "main.c",
-  headers: { private: "build/generated" },
+  headers: { private: File.join(build_dir, "generated") },
 )

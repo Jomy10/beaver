@@ -8,6 +8,7 @@ use socket_listener::SocketListener;
 use utils::path::IntoUtf8PathBuf;
 
 use crate::backend::ninja;
+use crate::phase_hook::{Phase, PhaseStep};
 use crate::project::Project;
 use crate::target::Target;
 use crate::{Beaver, BeaverError, tools};
@@ -132,9 +133,36 @@ impl Beaver {
     }
 
     pub fn build(&self, targets: &[Arc<Target>]) -> crate::Result<()> {
-        let targets = targets.iter()
-            .map(|target| target.ninja_name.as_str());
+        self.hooks().run(Phase::Pre, PhaseStep::Build)?;
 
+        'build: {
+            if targets.len() == 0 {
+                let proj = match self.get_current_project() {
+                    Ok(proj) => proj,
+                    Err(err) => {
+                        match err {
+                            BeaverError::NoProjectWithId(0) => {},
+                            _ => panic!("Got unexpected error from get_current_project (bug)")
+                        }
+                        trace!("No project defined, not building anything.");
+                        break 'build;
+                    },
+                };
+                let targets = proj.targets();
+                let targets = targets.iter()
+                    .map(|target| target.ninja_name.as_str());
+                self.build_ninja_iter(targets)?;
+            } else {
+                let targets = targets.iter()
+                    .map(|target| target.ninja_name.as_str());
+                self.build_ninja_iter(targets)?;
+            }
+        }
+
+        self.hooks().run(Phase::Post, PhaseStep::Build)
+    }
+
+    fn build_ninja_iter<'a>(&self, targets: impl Iterator<Item = &'a str>) -> crate::Result<()> {
         self.ninja(self.verbose, self.debug, targets, false)?;
         self.ninja(self.verbose, self.debug, ["-t", "cleandead"].into_iter(), false)?;
 

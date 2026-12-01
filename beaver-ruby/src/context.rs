@@ -21,6 +21,9 @@ type BvrInit = Arc<Box<dyn Fn(Option<&Utf8Path>) -> Result<Arc<Beaver>, BeaverEr
 
 pub struct BeaverRubyContext {
     script_file: RwLock<Option<Utf8PathBuf>>,
+    base_dir: Utf8PathBuf,
+    /// Build directory -> only set once. Can be passed via command line, or in script.
+    /// Either way, the first value is passed to initialize beaver.
     build_dir: OnceLock<Utf8PathBuf>,
     get_or_init_bvr: BvrInit,
     ruby_thread: Option<JoinHandle<()>>,
@@ -58,7 +61,7 @@ pub fn get_ctx_maybe_closed<'a>() -> Option<&'a BeaverRubyContext> {
 
 impl BeaverRubyContext {
     /// initialize ruby
-    pub fn new(get_or_init_bvr: BvrInit, args: impl Iterator<Item = String>) -> Result<Arc<BeaverRubyContext>, BeaverRubyError> {
+    pub fn new(get_or_init_bvr: BvrInit, base_dir: Utf8PathBuf, build_dir: Option<Utf8PathBuf>, args: impl Iterator<Item = String>) -> Result<Arc<BeaverRubyContext>, BeaverRubyError> {
         if INITIALIZED
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
@@ -102,7 +105,10 @@ impl BeaverRubyContext {
         let thread_id = worker.thread().id();
         let ctx = Arc::new(BeaverRubyContext {
             script_file: RwLock::new(None),
-            build_dir: OnceLock::new(),
+            base_dir,
+            build_dir: build_dir
+                .map(|v| OnceLock::new_init(v))
+                .unwrap_or(OnceLock::new()),
             get_or_init_bvr,
             ruby_thread: Some(worker),
             ruby_thread_id: thread_id,
@@ -177,7 +183,9 @@ impl BeaverRubyContext {
 
         trace!("Executing {file_path:?}");
 
-        get_ctx().block_on(|| {
+        let ctx = get_ctx();
+
+        ctx.block_on(|| {
             {
                 let mut guard = self.script_file.write();
                 *guard = Some(file_path.clone());
@@ -192,6 +200,8 @@ impl BeaverRubyContext {
                 let mut guard = self.script_file.write();
                 *guard = None;
             }
+
+            flush(ctx)?;
 
             Ok::<(), BeaverRubyError>(())
         })
@@ -215,6 +225,16 @@ impl BeaverRubyContext {
         match self.build_dir.set(path) {
             Ok(_) => {},
             Err(p) => debug!("build_dir ignored {}", p),
+        }
+    }
+
+    pub(crate) fn get_build_dir(&self) -> Result<Utf8PathBuf, BeaverRubyError> {
+        match self.build_dir.get() {
+            Some(dir) => Ok(self.base_dir.join(dir)),
+            None => Ok(self.beaver()
+                .map_err(BeaverRubyError::from)?
+                .base_build_dir()
+                .to_path_buf()),
         }
     }
 

@@ -138,13 +138,14 @@ impl Cache {
 
         let files = files.map(|file| {
             let fingerprint = self.fingerprint(&file)
-                .map_err(|err| BeaverError::io(err, "while fingerprinting file path for variable"))?
+                .map_err(|err| BeaverError::io(err, format!("while fingerprinting file path ({}) for file changes", &file)))?
                 .1;
             Ok::<_, BeaverError>((file, fingerprint))
         }).collect::<crate::Result<Vec<_>>>()?;
 
         if ctx.len() != files.len() {
             *ctx = files;
+            self.dirty.store(true, Ordering::Release);
             return Ok(true);
         }
 
@@ -154,6 +155,7 @@ impl Cache {
 
         if changed {
             *ctx = files;
+            self.dirty.store(true, Ordering::Release);
         }
 
         return Ok(changed);
@@ -390,6 +392,8 @@ impl Cache {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
+
+        trace!("Saving cache to {}", self.path.display());
 
         let mut head = MAGIC.to_vec();
         head.extend_from_slice(&VERSION.to_le_bytes());

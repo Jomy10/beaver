@@ -16,7 +16,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
     let lib_proj = check_ok!(lib_proj);
 
     expect_struct!(lib_proj,
-        build_dir() in &base_dir.join("build"),
+        build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/multi-project")?.canonicalize()?.join("Libraries"),
         targets().len() => 2
     );
@@ -45,7 +45,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
     let main_proj = check_ok!(main_proj);
 
     expect_struct!(main_proj,
-        build_dir() in &base_dir.join("build"),
+        build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/multi-project")?.canonicalize()?,
         targets().len() => 1
     );

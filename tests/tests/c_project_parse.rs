@@ -22,7 +22,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
 
     expect_struct!(proj,
         name() => "MyProject",
-        build_dir() in &base_dir.join("build"),
+        build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/c-project")?.canonicalize()?,
         targets().len() => 1
     );

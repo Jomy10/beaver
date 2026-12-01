@@ -9,6 +9,7 @@ use beaver_frontend::execute_beaver_script;
 use beaver_ruby::BeaverRubyContext;
 use camino::{Utf8Path, Utf8PathBuf};
 use target_lexicon::Triple;
+use tempdir::TempDir;
 
 pub trait AssertIn<T: ?Sized> {
     fn isin(&self, other: &T) -> bool;
@@ -87,7 +88,7 @@ pub fn default_beaver(script: impl AsRef<Path>)
     -> Result<(
         Arc<Beaver>,
         Arc<BeaverRubyContext>,
-        PathBuf
+        TempDir
     ), Box<dyn Error>>
 {
     let temp_dir = tempdir::TempDir::new(&format!("beaver_test_{}", uuid::Uuid::new_v4()))?;
@@ -96,6 +97,7 @@ pub fn default_beaver(script: impl AsRef<Path>)
     let (bvr, rb) = execute_beaver_script(
         base_dir,
         None,
+        None,
         Triple::host(),
         OptimizationMode::Debug,
         true, true,
@@ -103,7 +105,7 @@ pub fn default_beaver(script: impl AsRef<Path>)
         [].into_iter()
     )?;
 
-    Ok((bvr, rb, base_dir.to_path_buf()))
+    Ok((bvr, rb, temp_dir))
 }
 
 pub fn default_beaver_with_args(script: impl AsRef<Path>, args: impl Iterator<Item = String>)
@@ -118,6 +120,7 @@ pub fn default_beaver_with_args(script: impl AsRef<Path>, args: impl Iterator<It
 
     let (bvr, rb) = execute_beaver_script(
         base_dir,
+        None,
         None,
         Triple::host(),
         OptimizationMode::Debug,
@@ -168,6 +171,17 @@ fn tree_impl(dir: &Path, indent: u32, buffer: &mut String) {
 
 pub fn init_log() {
     colog::basic_builder().is_test(true).filter_level(log::LevelFilter::Trace).init();
+}
+
+pub fn try_capture_stdout<E>(f: impl FnOnce() -> Result<(), E>) -> Result<String, E> {
+    let mut buf = gag::BufferRedirect::stdout().unwrap();
+    let res = f();
+    let mut out = String::new();
+    buf.read_to_string(&mut out).unwrap();
+    if res.is_err() {
+        println!("stdout: {}", out)
+    }
+    return res.map(|_| out);
 }
 
 pub fn capture_stdout(f: impl FnOnce()) -> String {

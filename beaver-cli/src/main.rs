@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arg_parse::{Arg, Command, Matches, Positional, PositionalMatch};
 use beaver_frontend::{FrontendCommand, OptimizationMode};
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use target_lexicon::Triple;
 
 struct MainError<'a> {
@@ -47,6 +47,13 @@ fn run<'a>() -> Result<(), MainError<'a>> {
             .short('f')
             .value("FILE")
             .help("The path to the script file")
+            .build(),
+        Arg::builder()
+            .name("build-dir")
+            .long("build-dir")
+            .short('b')
+            .value("DIR")
+            .help("The build directory. This will override any build directories set in scripts. (default: ./build)")
             .build(),
         Arg::builder()
             .name("color")
@@ -152,7 +159,6 @@ fn run<'a>() -> Result<(), MainError<'a>> {
             .args(bvr_args.iter().cloned())
             .collect_dash("script-args")
             .build())
-
 
             // TODO: clean
 
@@ -297,7 +303,9 @@ fn call_frontend<'a>(cmd: FrontendCommand, args: &Matches<'_>) -> Result<(), Mai
 
     let script_args = args.trailing();
 
-    let bvr_base_dir = std::env::current_dir().map_err(MainError::from)?;
+    let bvr_base_dir = Utf8PathBuf::from_path_buf(std::env::current_dir()
+        .map_err(MainError::from)?)
+        .expect("Non UTF8 current directory");
 
     let script_file = args.arg("script-file")
         .map(|v| bvr_base_dir.as_path().join(v.as_value()))
@@ -306,8 +314,12 @@ fn call_frontend<'a>(cmd: FrontendCommand, args: &Matches<'_>) -> Result<(), Mai
             if p.exists() { Some(p) } else { None }
         }).ok_or("Couldn't find a beaver script file (beaver.rb) in the current directory. You can also specify the filename using `--file <FILE>`")?;
 
+    let build_dir = args.arg("build-dir")
+        .map(|v| bvr_base_dir.as_path().join(v.as_value()));
+
     beaver_frontend::beaver(
-        bvr_base_dir.to_path_buf(),
+        bvr_base_dir,
+        build_dir,
         Some(color),
         triple,
         opt,

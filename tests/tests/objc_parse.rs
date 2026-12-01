@@ -17,7 +17,7 @@ fn parse_objc() -> Result<(), Box<dyn Error>> {
 
     expect_struct!(proj,
         name() => "Obj-C_Project",
-        build_dir() in &base_dir.join("build"),
+        build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/objc")?.canonicalize()?,
         targets().len() => 1
     );

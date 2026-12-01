@@ -1,6 +1,4 @@
-// TODO: reimplement
-
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use magnus::Module;
 use magnus::value::ReprValue;
 
@@ -13,11 +11,16 @@ fn files_changed(ruby: &magnus::Ruby, files: &[magnus::Value]) -> Result<bool, m
     let caller_location: magnus::RArray = ruby.module_kernel().funcall("caller_locations", (0,))?;
     let flattened_locations = caller_location.to_string();
 
+    let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
+    let script_dir = Utf8Path::new(unsafe { script_dir.as_str()? });
+
     let cache = bvr.cache();
     cache.files_changed_in_context(
         flattened_locations,
         files.into_iter()
-            .map(|f| ext::Path::try_from(*f).map(Into::<Utf8PathBuf>::into))
+            .map(|f| ext::Path::try_from(*f)
+                .map(Into::<Utf8PathBuf>::into)
+                .map(|f| script_dir.join(f)))
             .collect::<Result<Vec<Utf8PathBuf>, BeaverRubyError>>()?
             .into_iter()
     ).map_err(BeaverRubyError::from)

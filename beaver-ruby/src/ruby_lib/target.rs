@@ -143,7 +143,6 @@ fn parse_c_target(
                 glob.collect_matches(base_path, globtree::WalkSettings::default())
                     .map_err(|err| BeaverError::io(err, "while walking source globs"))
             }
-
         },
         c_std,
         cxx_std,

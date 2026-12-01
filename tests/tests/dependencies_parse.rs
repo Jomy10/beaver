@@ -16,7 +16,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
     let proj = check_ok!(proj);
 
     expect_struct!(proj,
-        build_dir() in &base_dir.join("build"),
+        build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/dependencies")?.canonicalize()?,
         targets().len() => 2
     );
