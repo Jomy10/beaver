@@ -43,31 +43,10 @@ fn dependencies_from_value(value: magnus::Value) -> Result<Vec<Dependency>, Beav
         return Err(BeaverRubyError::TryFromError(value.inspect(), "Array".into()));
     };
 
-    // let bvr = ctx.weak_beaver()?;
-
     arr.into_iter()
         .map(|value| {
             DependencyAccessor::try_from_value(value)
                 .map(|dep| Dependency::new(dep.0.clone()))
-//             if let Some(str) = magnus::RString::from_value(value) {
-//                 Ok(Dependency::new_target_from_string(str.to_string()?, bvr.clone()))
-//             } else if let Some(sym) = magnus::Symbol::from_value(value) {
-//                 let target_name = sym.name()?;
-//                 let bvr = bvr.clone();
-//                 Ok(Dependency::new_target_from_fut(async move {
-//                     Ok((
-//                         bvr.upgrade().unwrap()
-//                             .get_current_project().await?
-//                             .get_target_by_name(target_name.as_ref()).await?,
-//                         None
-//                     ))
-//                 }))
-//                 // TODO:
-// //             } else if let Some(obj) = magnus::RObject::from_value(value) && obj.is_kind_of(DependencyWrapper) {
-// //
-//             } else {
-//                 Err(BeaverRubyError::TryFromError(value.inspect(), "Dependency, String or Symbol".into()))
-//             }
         }).collect()
 }
 

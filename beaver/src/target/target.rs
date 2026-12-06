@@ -41,7 +41,7 @@ pub struct Target {
     pub(crate) ninja_name: Arc<String>,
     // pub(crate) artifact_dir: Utf8PathBuf,
     pub(crate) build_dir: Option<Utf8PathBuf>,
-    pub(crate) socket_callback: Option<SocketCallback>
+    pub(crate) socket_callback: Option<SocketCallback>,
 }
 
 impl Target {
@@ -149,11 +149,14 @@ impl Target {
         use crate::target::params::LibraryArtifactType::*;
         match artifact {
             Dynlib => {
-                linker_flags.write_flag(format!("-L{}", outdir));
-                linker_flags.write_flag(format!("-l{}", self.name));
+                linker_flags.write_flag(outfile.as_str());
+                // linker_flags.write_flag(format!("-L{}", outdir));
+                // linker_flags.write_flag(format!("-l{}", self.lib_name()));
                 add_artifact_implicit_dependencies.push(outfile.to_string().into());
             },
             Staticlib => {
+                // TODO: thin libraries -> allow to link to staticlibrary, but don't incorporate
+                // its objects into the library (linked separately)
                 add_input_files.push(outfile.to_string().into());
             },
             Framework => {

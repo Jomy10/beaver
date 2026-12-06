@@ -4,7 +4,9 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 
 use boar::BoasStr;
+use camino::Utf8PathBuf;
 use target_lexicon::OperatingSystem;
+use url::Url;
 use utils::path::BoxIntoUtf8PathError;
 
 use crate::phase_hook::Phase;
@@ -22,7 +24,7 @@ pub enum BeaverError {
         error: Option<String>,
     },
 
-    // Acess
+    // Access
     #[error("No project with id {0}")]
     NoProjectWithId(usize),
     #[error("No target with id {0} in project {1}")]
@@ -74,6 +76,24 @@ pub enum BeaverError {
     // Language
     #[error("Invalid language {0}")]
     InvalidLanguage(String),
+
+    // CMake
+    #[error("Failed to read CMake reply: {0}")]
+    CMakeReplyError(#[from] cmake_file_api::reply::ReaderError),
+    #[error("Missing CMake configuration {0}")]
+    CMakeMissingConfig(&'static str),
+    #[error("CMake returned malformed command flags: {0}")]
+    CMakeMalformedFlags(String),
+    #[error("Failed to configure CMake at {0}:\n{1}")]
+    CMakeConfigureFailed(Utf8PathBuf, String),
+    #[error("Project {expected_proj} not found in {source_path}. Available projects are {}", available_projs.join(", "))]
+    CMakeProjectNotFound {
+        source_path: Utf8PathBuf,
+        expected_proj: String,
+        available_projs: Vec<String>
+    },
+    #[error("Failed to parse CMake linker flags {0}")]
+    CMakeCommandFragmentsShlexFailed(String),
 
     // Version
     #[error(transparent)]
@@ -147,6 +167,18 @@ pub enum BeaverError {
     #[error("Error executing command {0}: {1}")]
     CommandError(String, Box<dyn std::error::Error + Send + Sync>),
 
+    // Remote files
+    #[error("Checksum verification failed for {0}")]
+    ChecksumFailed(String),
+    #[error("Couldn't fetch {0}: {1}")]
+    RemoteFileRequestFailed(Url, reqwest::Error),
+    #[error("Failed to decode hex: {0}")]
+    HexDecodeFailed(#[from] hex::FromHexError),
+    #[error("Failed to uncompress downloaded file: {0}")]
+    UncompressFailed(#[from] compress_tools::Error),
+    #[error("Git clone failed: {0}")]
+    GitCloneFailed(#[from] git2::Error),
+
     // PhaseHooks
     #[error("Error while running {0} hook: {1}")]
     HookError(Phase, Box<dyn std::error::Error + Send + Sync>),
@@ -157,11 +189,21 @@ pub enum BeaverError {
 
     #[error(transparent)]
     Arc(#[from] Arc<BeaverError>),
+
+    #[error("Cannot clone beaver error")]
+    TryCloneError,
 }
 
 impl BeaverError {
     pub fn io(err: io::Error, ctx: impl Into<Cow<'static, str>>) -> Self {
         BeaverError::Io(err, Some(ctx.into()))
+    }
+
+    pub fn try_clone(&self) -> crate::Result<Self> {
+        match self {
+            Self::Arc(v) => Ok(Self::Arc(v.clone())),
+            _ => Err(BeaverError::TryCloneError)
+        }
     }
 }
 

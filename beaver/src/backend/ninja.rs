@@ -112,13 +112,13 @@ impl<'a> Writer<'a> {
             .create(true)
             .write(true)
             .open(path)
-            .map_err(|err| BeaverError::io(err, "while opening ninja.build"))?;
+            .map_err(|err| BeaverError::io(err, "while opening build.ninja"))?;
         let mut writer = io::BufWriter::new(f);
 
         self.write_file(&mut writer)
-            .map_err(|err| BeaverError::io(err, "while writing to ninja.build"))?;
+            .map_err(|err| BeaverError::io(err, "while writing to build.ninja"))?;
 
-        writer.flush().map_err(|err| BeaverError::io(err, "while flushing ninja.build"))?;
+        writer.flush().map_err(|err| BeaverError::io(err, "while flushing build.ninja"))?;
 
         Ok(())
     }

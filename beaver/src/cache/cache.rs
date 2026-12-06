@@ -7,7 +7,7 @@ use std::os::windows::fs::MetadataExt;
 #[cfg(target_os = "wasi")]
 use std::os::wasi::fs::MetadataExt;
 use std::sync::nonpoison::{Mutex, MutexGuard};
-use std::{fs, io};
+use std::{fs, io, sync};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,8 +18,11 @@ use dashmap::DashMap;
 use log::*;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::BeaverError;
+use super::remote_file::unzip_url;
 
 const MAGIC: &[u8; 4] = b"BVRC";
 const VERSION: u32 = 1;
@@ -47,9 +50,24 @@ pub struct Cache {
 
 #[derive(Serialize, Deserialize, Default, Debug)]
 struct CacheData {
+    /// Checks on a specific compiler
     compilers: DashMap<PathHash, CompilerEntry>,
-    user_variables: UserVariables,
+    /// UserVariables is not a DashMap, because we did not implement any snychronization, so it
+    /// cannot be accessed concurrently because of initialization
+    ///
+    /// HashMap maps beaver_script_file -> fingerprint + variables
+    user_variables: DeMutex<HashMap<PathHash, (Fingerprint, HashMap<UserVariableNameHash, Vec<u8>>)>>,
+    /// Holds fingerprint for a file in a specific context. Used to check if a file has changed.
+    /// The context is used to differentiate between different checks that rely on the same file.
     file_contexts: DashMap<String, Vec<(Utf8PathBuf, Fingerprint)>>,
+    /// Holds the local path to a remote file/dir
+    remote_paths: DeMutex<HashMap<(RemoteType, Url), Utf8PathBuf>>,
+    /// Map the source path (either local path or from remote_paths) and the flags used to configure the
+    /// exernal build system to a directory containing the build files
+    external_build_dir: DashMap<(Utf8PathBuf, Arc<Vec<String>>), Utf8PathBuf>,
+    /// Map the directory containing the build files (see external_build_dir) to the files to look for
+    /// changes for
+    external_build_files: DashMap<Utf8PathBuf, Vec<(Utf8PathBuf, Fingerprint)>>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -76,22 +94,18 @@ struct Fingerprint {
     file_attrs: u32,
 }
 
-/// UserVariables is not a DashMap, because we did not implement any snychronization, so it
-/// cannot be accessed concurrently because of initialization
-///
-/// HashMap maps beaver_script_file -> fingerprint + variables
 #[derive(Debug, Default)]
-struct UserVariables(Mutex<HashMap<PathHash, (Fingerprint, HashMap<UserVariableNameHash, Vec<u8>>)>>);
+struct DeMutex<T>(Mutex<T>);
 
-impl<'de> Deserialize<'de> for UserVariables {
+impl<'de, T: serde::Deserialize<'de>> Deserialize<'de> for DeMutex<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
         where D: serde::Deserializer<'de>
     {
-        HashMap::deserialize(deserializer).map(|v| UserVariables(Mutex::new(v)))
+        T::deserialize(deserializer).map(|v| DeMutex(Mutex::new(v)))
     }
 }
 
-impl Serialize for UserVariables {
+impl<T: serde::Serialize> Serialize for DeMutex<T> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where S: serde::Serializer
     {
@@ -99,12 +113,18 @@ impl Serialize for UserVariables {
     }
 }
 
-impl Deref for UserVariables {
-    type Target = Mutex<HashMap<PathHash, (Fingerprint, HashMap<UserVariableNameHash, Vec<u8>>)>>;
+impl<T> Deref for DeMutex<T> {
+    type Target = Mutex<T>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RemoteType {
+    Http,
+    Git,
 }
 
 impl Cache {
@@ -126,6 +146,101 @@ impl Cache {
             new_compiler_probes: DashMap::new(),
             dirty: false.into()
         }
+    }
+
+    pub fn insert_or_set_external_build_files(
+        &self,
+        build_files_dir: Utf8PathBuf,
+        files: impl Iterator<Item = Utf8PathBuf>
+    ) -> crate::Result<()> {
+        let files = files.map(|file| self.fingerprint(&file)
+            .map(|(_, fingerprint)| (file, fingerprint))
+            .map_err(|err| BeaverError::io(err, "while fingerprinting cmake build files"))
+        ).collect::<crate::Result<Vec<_>>>()?;
+
+        match self.data.external_build_files.entry(build_files_dir) {
+            dashmap::Entry::Occupied(mut entry) => *entry.get_mut() = files,
+            dashmap::Entry::Vacant(entry) => _ = entry.insert(files),
+        }
+
+        Ok(())
+    }
+
+    pub fn external_build_files_changed(
+        &self,
+        build_files_dir: &Utf8Path,
+    ) -> crate::Result<bool> {
+        let Some(mut val) = self.data.external_build_files.get_mut(build_files_dir) else {
+            return Ok(true);
+        };
+
+        let mut changed = false;
+        for (file, fingerprint) in val.iter_mut() {
+            let (_, current_fingerprint) = self.fingerprint(file)
+                .map_err(|err| BeaverError::io(err, format!("while fingerprinting {}", file)))?;
+            if *fingerprint != current_fingerprint {
+                *fingerprint = current_fingerprint;
+                changed = true;
+            }
+        }
+
+        Ok(changed)
+    }
+
+    pub fn get_or_set_external_build_dir<'a>(
+        &'a self,
+        source_dir: Utf8PathBuf,
+        config_args: impl Into<Arc<Vec<String>>>,
+        set: impl FnOnce() -> Utf8PathBuf
+    ) -> dashmap::mapref::one::RefMut<'a, (Utf8PathBuf, Arc<Vec<String>>), Utf8PathBuf> {
+        self.data.external_build_dir.entry((source_dir, config_args.into()))
+            .or_insert_with(set)
+    }
+
+    pub fn get_or_copy_remote_path<'a>(&self,
+        temp_dir: &Utf8Path, remote_paths_path: &Utf8Path,
+        ty: RemoteType, url: Url
+    ) -> crate::Result<sync::nonpoison::MappedMutexGuard<'_, Utf8PathBuf>> {
+        let mut guard = self.data.remote_paths.lock();
+
+        let key = (ty, url);
+        let url = &key.1;
+
+        if !guard.contains_key(&key) {
+            let mut file_name = String::new();
+            if let Some(domain) = url.domain() {
+                file_name.push_str(domain);
+                file_name.push('_');
+            }
+            match ty {
+                RemoteType::Http => if let Some(v) = url.path_segments().and_then(|v| v.last()) {
+                    file_name.push_str(v);
+                    file_name.push('_');
+                },
+                RemoteType::Git => _ = if let Some(v) = url.path_segments() {
+                    v.take(2).for_each(|v| {
+                        file_name.push_str(v);
+                        file_name.push('_');
+                    })
+                },
+            };
+            let hash = Sha256::digest(url.as_str());
+            hash[..8].iter().map(|v| format!("{:02x}", v)).collect_into(&mut file_name);
+
+            let dest_path = remote_paths_path.join(file_name);
+
+            let path = match ty {
+                RemoteType::Http => unzip_url::<sha2::Sha256>(url, None, temp_dir, remote_paths_path)?,
+                RemoteType::Git => {
+                    git2::Repository::clone_recurse(url.as_str(), &dest_path)?;
+                    dest_path
+                },
+            };
+
+            guard.insert(key.clone(), path);
+        }
+
+        Ok(MutexGuard::map(guard, |map| map.get_mut(&key).unwrap()))
     }
 
     pub fn files_changed_in_context(

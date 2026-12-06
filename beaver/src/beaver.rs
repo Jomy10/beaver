@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::fs;
+use std::{fs, sync};
 use std::io::IsTerminal;
 use std::sync::{Arc, OnceLock};
 use std::sync::nonpoison::{RwLock, RwLockReadGuard};
@@ -10,14 +10,15 @@ use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
 use target_lexicon::Triple;
 use log::*;
+use url::Url;
 use utils::path::IntoUtf8PathBuf;
 
 use crate::BeaverError;
-use crate::cache::{Cache, Check};
+use crate::cache::{Cache, Check, RemoteType};
 use crate::command::{Command, Commands};
 use crate::optimization_mode::OptimizationMode;
 use crate::phase_hook::{Phase, PhaseHooks, PhaseStep};
-use crate::project::Project;
+use crate::project::{CMakeCache, Project, import_cmake_project};
 use crate::target::Target;
 use crate::target::params::{ArtifactType, ExecutableArtifactType};
 use crate::tools::set_target_triple;
@@ -33,6 +34,7 @@ pub struct Beaver {
     base_build_dir: Utf8PathBuf,
     /// base_dir/build/platform/etc
     build_dir: Utf8PathBuf,
+    remote_file_path: Utf8PathBuf,
     optimization_mode: OptimizationMode,
     pub(crate) debug: bool,
     pub(crate) verbose: bool,
@@ -41,6 +43,8 @@ pub struct Beaver {
     temp_dir: OnceLock<Utf8PathBuf>,
     /// The amount of threads to use for external build systems (default: 1)
     pub(crate) external_depth: u32,
+
+    pub(crate) cmake_cache: CMakeCache,
 
     commands: Commands,
     hooks: PhaseHooks,
@@ -68,14 +72,22 @@ impl Beaver {
         let base_dir = base_dir.into_utf8_path_buf()?;
         trace!("base dir = {base_dir:?}");
 
-        fs::create_dir_all(&objects_build_dir)
-            .map_err(|err| BeaverError::io(err, "while creating build directory"))?;
+        if !objects_build_dir.exists() {
+            fs::create_dir_all(&objects_build_dir)
+                .map_err(|err| BeaverError::io(err, "while creating build directory"))?;
+        }
 
         set_target_triple(target_triple);
 
         let cache_file = build_dir.join("beaver.cache");
         trace!("cache file = {cache_file:?}");
         let cache = Arc::new(Cache::load(cache_file.into_std_path_buf()));
+
+        let remote_file_path = build_dir.join("__remote_files");
+        if !remote_file_path.exists() {
+            fs::create_dir(&remote_file_path)
+                .map_err(|err| BeaverError::io(err, "while creating remote file directory"))?;
+        }
 
         Ok(Arc::new(Self {
             projects: RwLock::new(Vec::new()),
@@ -86,12 +98,14 @@ impl Beaver {
             base_dir: base_dir,
             base_build_dir: build_dir,
             build_dir: objects_build_dir,
+            remote_file_path,
             optimization_mode: opt,
             debug,
             verbose,
             unix_socket_file: OnceLock::new(),
             temp_dir: OnceLock::new(),
             external_depth: 1,
+            cmake_cache: CMakeCache::default(),
             commands: Commands::new(),
             hooks: PhaseHooks::new()
         }))
@@ -146,24 +160,6 @@ impl Beaver {
 
     // Targets & projects //
 
-    pub fn get_target(&self, target: &str) -> Result<Arc<Target>, BeaverError> {
-        let mut components = target.split(":");
-        match (components.next(), components.next(), components.next()) {
-            (Some(proj), Some(target), None) => {
-                Ok(self.get_project_by_name(proj)?
-                    .get_target_by_name(target)?)
-            },
-            (Some(target), None, None) => {
-                let target = self.get_current_project()?
-                    .get_target_by_name(target)?;
-                Ok(target)
-            },
-            _ => {
-                return Err(BeaverError::EmptyTargetString);
-            }
-        }
-    }
-
     pub fn get_project(&self, id: usize) -> Result<Arc<Project>, BeaverError> {
         self.projects.read()
             .get(id)
@@ -203,8 +199,37 @@ impl Beaver {
         return proj;
     }
 
+    /// Copy a remote path to the local build directory. Can be used to import cmake projects, etc.
+    pub fn get_or_copy_remote_path<'a>(&self, ty: RemoteType, url: Url) -> crate::Result<sync::nonpoison::MappedMutexGuard<'_, Utf8PathBuf>> {
+        self.cache().get_or_copy_remote_path(self.temp_dir()?, &self.remote_file_path, ty, url)
+    }
+
+    pub fn import_cmake(self: &Arc<Beaver>, name: String, path: Utf8PathBuf, cmake_configure_flags: Vec<String>) -> Arc<Project> {
+        let name = name.into();
+        let build_dir = self.build_dir.join(&name);
+        self.add_project(import_cmake_project(self.clone(), path, name, build_dir, cmake_configure_flags))
+    }
+
     pub fn set_current_project(&self, id: usize) {
         self.current_project_id.store(id, Ordering::SeqCst);
+    }
+
+    pub fn get_target(&self, target: &str) -> Result<Arc<Target>, BeaverError> {
+        let mut components = target.split(":");
+        match (components.next(), components.next(), components.next()) {
+            (Some(proj), Some(target), None) => {
+                Ok(self.get_project_by_name(proj)?
+                    .get_target_by_name(target)?)
+            },
+            (Some(target), None, None) => {
+                let target = self.get_current_project()?
+                    .get_target_by_name(target)?;
+                Ok(target)
+            },
+            _ => {
+                return Err(BeaverError::EmptyTargetString);
+            }
+        }
     }
 
     pub fn add_target(&self, target: Target) -> crate::Result<()> {
@@ -240,6 +265,10 @@ impl Beaver {
 
     /// Run a target (if it is executable)
     pub fn run<AS: AsRef<OsStr>>(&self, target: Arc<Target>, args: impl Iterator<Item = AS>) -> crate::Result<()> {
+        self.run_at(target, &self.base_dir, args)
+    }
+
+    pub fn run_at<AS: AsRef<OsStr>>(&self, target: Arc<Target>, base_dir: &Utf8Path, args: impl Iterator<Item = AS>) -> crate::Result<()> {
         self.hooks().run(Phase::Pre, PhaseStep::Run)?;
 
         self.build(&[target.clone()])?;
@@ -254,8 +283,12 @@ impl Beaver {
 
         trace!("Running {}", exe);
 
-        let mut proc = std::process::Command::new(&exe)
-            .args(args)
+        let mut cmd = std::process::Command::new(&exe);
+        let cmd = cmd
+            .current_dir(base_dir)
+            .args(args);
+        info!("{:?}", cmd);
+        let mut proc = cmd
             .spawn()
             .map_err(|err| BeaverError::io(err, "while starting target executable"))?;
 
@@ -291,18 +324,3 @@ impl Beaver {
         Ok(())
     }
 }
-//
-// impl std::fmt::Debug for Beaver {
-//     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-//         let rt = tokio::runtime::Handle::current();
-//         f.debug_struct("Beaver")
-//             .field("projects", &rt.block_on(async move { format!("{:?}", self.projects.read().await) }))
-//             // .field("cache", &self.cache)
-//             // .field("check", &self.check)
-//             .field("color_enabled", &self.color_enabled)
-//             .field("base_build_dir", &self.base_build_dir)
-//             .field("build_dir", &self.build_dir)
-//             .field("optimization_mode", &self.optimization_mode)
-//             .finish()
-//     }
-// }

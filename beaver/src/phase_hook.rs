@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::nonpoison::Mutex;
 
 use log::*;
@@ -7,17 +8,21 @@ use crate::BeaverError;
 pub type PhaseHook = Box<dyn FnOnce() -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send>;
 
 pub struct PhaseHooks {
-    hooks: Mutex<[[Vec<PhaseHook>; 2]; 2]>
+    hooks: Mutex<[[Vec<PhaseHook>; 2]; 2]>,
+    is_draining: AtomicBool
 }
 
 impl PhaseHooks {
     pub(crate) fn new() -> Self {
         Self {
-            hooks: Mutex::new([[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]])
+            hooks: Mutex::new([[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]]),
+            is_draining: false.into()
         }
     }
 
     pub fn run(&self, phase: Phase, step: PhaseStep) -> crate::Result<()> {
+        // Prevent hooks calling build/run to call the hooks again and deadlocking
+        if self.is_draining.swap(true, Ordering::SeqCst) { return Ok(()); };
         let mut hooks = self.hooks.lock();
         let hooks = &mut hooks[phase as usize];
         let step_hooks = &mut hooks[step as usize];
@@ -25,6 +30,7 @@ impl PhaseHooks {
         for hook in step_hooks.drain(..) {
             hook().map_err(|err| BeaverError::HookError(phase, err))?;
         }
+        if self.is_draining.swap(false, Ordering::SeqCst) { return Ok(()); };
         Ok(())
     }
 

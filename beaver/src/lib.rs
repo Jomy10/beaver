@@ -1,4 +1,4 @@
-#![feature(once_cell_try, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock)]
+#![feature(once_cell_try, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock, mapped_lock_guards, iter_collect_into)]
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 use utils::moduse;
@@ -7,7 +7,6 @@ pub(crate) mod backend;
 pub(crate) mod platform;
 pub mod cache;
 pub(crate) mod triple;
-pub(crate) mod path;
 // pub(crate) mod _clean_list;
 pub(crate) mod lazy;
 pub mod phase_hook;

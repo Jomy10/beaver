@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::sync::Arc;
 use std::sync::nonpoison::Mutex;
 
@@ -8,6 +9,7 @@ use itertools::Itertools;
 use url::Url;
 use utils::sync::OnceTake;
 
+use crate::BeaverError;
 use crate::backend::ninja::BuildStmt;
 use crate::backend::{ninja, rules};
 use crate::project::Project;
@@ -57,6 +59,10 @@ impl Target {
 
         let base_dir = project.base_dir.clone();
         let build_dir = project.build_dir().join(name.as_ref());
+        if !build_dir.exists() {
+            fs::create_dir_all(&build_dir)
+                .map_err(|err| BeaverError::io(err, format!("while creating build directory for {}", name)))?;
+        }
         let build_dir2 = build_dir.clone();
         let callback_cflags = dep_cflags.clone();
         let callback_lflags = dep_linker_flags.clone();

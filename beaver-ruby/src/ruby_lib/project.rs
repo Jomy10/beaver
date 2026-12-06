@@ -1,4 +1,6 @@
+use beaver::cache::RemoteType;
 use camino::{Utf8Path, Utf8PathBuf};
+use magnus::IntoValue;
 use magnus::value::ReprValue;
 
 use crate::args::Args;
@@ -41,27 +43,43 @@ fn define_project(ruby: &magnus::Ruby, args: magnus::RHash) -> Result<ProjectAcc
 }
 
 // fn import_cmake(dir: String, cmake_flags: Option<magnus::RArray>) -> Result<(), magnus::Error> {
-fn import_cmake(_args: &[magnus::Value]) -> Result<(), magnus::Error> {
-    todo!()
-    // let args = magnus::scan_args::scan_args::<
-    //     (String,), // required
-    //     (Option<magnus::RArray>,), // optional
-    //     (),
-    //     (),
-    //     (),
-    //     ()
-    // >(args)?;
-    // let dir = args.required.0;
-    // let cmake_flags = args.optional.0;
-    // let context = &CTX.get().unwrap().context();
-    // let cmake_flags = if let Some(cmake_flags) = cmake_flags {
-    //     cmake_flags.into_iter().map(|v| v.to_string()).collect()
-    // } else {
-    //     Vec::new()
-    // };
-    // let cmake_flags: Vec<&str> = cmake_flags.iter().map(|str| str.as_str()).collect();
-    // project::cmake::import(&PathBuf::from(dir), &cmake_flags, &context)
-    //     .map_err(|err| BeaverRubyError::from(err).into())
+fn import_cmake(ruby: &magnus::Ruby, args: &[magnus::Value]) -> Result<magnus::Value, magnus::Error> {
+    let args = magnus::scan_args::scan_args::<
+        (magnus::Value, magnus::Value,), // required
+        (Option<magnus::Value>,), // optional
+        (),
+        (),
+        (),
+        ()
+    >(args)?;
+
+    let project_names = ext::StringOrArray::try_from(args.required.0)?; // TODO: allow symbols too
+    let url = ext::PathOrURL::try_from(args.required.1)?;
+    let cmake_config_args: Vec<String> = args.optional.0
+        .map(|arr| ext::Array::<ext::Str, String>::try_from(arr))
+        .transpose()?
+        .map(|arr| arr.into())
+        .unwrap_or(Vec::new());
+
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let path = match url {
+        ext::PathOrURL::PathBuf(utf8_path_buf) => utf8_path_buf,
+        ext::PathOrURL::Git(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+        ext::PathOrURL::Web(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+    };
+
+    let mut projs = Vec::new();
+    for project_name in Into::<Vec<String>>::into(project_names).into_iter() {
+        projs.push(ProjectAccessor(bvr.import_cmake(project_name, path.clone(), cmake_config_args.clone())));
+    }
+
+    if projs.len() == 1 {
+        Ok(projs.pop().unwrap().into_value_with(ruby))
+    } else {
+        Ok(ruby.ary_from_iter(projs.into_iter().map(|v| v.into_value_with(ruby))).into_value_with(ruby))
+    }
 }
 
 // TODO: optional splat -> cargo flags

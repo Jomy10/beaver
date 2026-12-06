@@ -13,8 +13,8 @@ fn output() -> Result<(), Box<dyn Error>> {
     bvr.finalize()?;
 
     let out = try_capture_stdout(|| bvr.build(&[]))?;
-    assert!(out.starts_with("Generating header...\n"));
-    assert!(out.ends_with("I can also run after a phase!\n"));
+    assert!(out.starts_with("Generating header...\n"), "{}", out);
+    assert!(out.ends_with("I can also run after a phase!\n"), "{}", out);
 
     let target = bvr.get_target("ExeUsingGeneratedFile")?;
     let artifact = target.artifact_path(ArtifactType::Executable(ExecutableArtifactType::Executable)).unwrap();

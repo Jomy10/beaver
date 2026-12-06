@@ -207,10 +207,6 @@ impl BeaverRubyContext {
         })
     }
 
-    // pub fn chdir<R>(&self, work: impl Fn() -> R) -> Result<R, BeaverRubyError> {
-    //     chdir(&self.base_dir, work).map_err(|err| BeaverRubyError::io(err, "while changing directory"))
-    // }
-
     pub fn execute(&self, code: String) -> Result<(), BeaverRubyError> {
         get_ctx().block_on(move || {
             let ruby = magnus::Ruby::get()?;

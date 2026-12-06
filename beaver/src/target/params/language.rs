@@ -1,11 +1,14 @@
 use crate::target::flag_writer::FlagWriter;
 use crate::{Beaver, BeaverError, tools};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, strum::Display)]
 pub enum Language {
     C,
+    #[strum(serialize = "C++")]
     CXX,
+    #[strum(serialize = "Obj-C")]
     OBJC,
+    #[strum(serialize = "Obj-C++")]
     OBJCXX,
 
     Rust,

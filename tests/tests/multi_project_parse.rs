@@ -18,7 +18,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
     expect_struct!(lib_proj,
         build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/multi-project")?.canonicalize()?.join("Libraries"),
-        targets().len() => 2
+        targets().unwrap().len() => 2
     );
 
     let cxxvec = expect_target!(lib_proj, "CXXVec",
@@ -47,7 +47,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
     expect_struct!(main_proj,
         build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/multi-project")?.canonicalize()?,
-        targets().len() => 1
+        targets().unwrap().len() => 1
     );
 
     let target: Arc<Target> = expect_target!(main_proj, "Main",

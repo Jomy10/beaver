@@ -1,4 +1,5 @@
 use std::cell::UnsafeCell;
+use std::sync::Arc;
 
 use crate::BeaverError;
 
@@ -23,12 +24,14 @@ impl<T> Lazy<T> {
         }
     }
 
-    pub async fn get(&self) -> Result<&T, &BeaverError> {
+    pub fn get(&self) -> Result<&T, BeaverError> {
         self.data
             .get_or_init(|| {
                 let init = unsafe { self.init.get().as_mut() }.unwrap();
                 init.take().unwrap()()
+                    .map_err(|err| BeaverError::Arc(Arc::new(err)))
             }).as_ref()
+            .map_err(|err| err.try_clone().unwrap())
     }
 }
 

@@ -1,10 +1,13 @@
 use std::borrow::Cow;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use beaver::target::params::{LibraryArtifactType, TArtifactType};
 use beaver::target::{DependencyData, Target};
+use camino::{Utf8Path, Utf8PathBuf};
 use magnus::Module;
+use magnus::value::ReprValue;
 
 use crate::ext::StringOrSymbol;
 use crate::ruby_lib::dependency::DependencyAccessor;
@@ -30,6 +33,7 @@ pub struct TargetAccessor(pub Arc<Target>);
 
 impl TargetAccessor {
     fn run(&self, args: &[magnus::Value]) -> Result<(), magnus::Error> {
+        let ruby = unsafe { magnus::Ruby::get_unchecked() };
         let ctx = get_ctx();
 
         let args = args.iter()
@@ -37,8 +41,11 @@ impl TargetAccessor {
             .collect::<Result<Vec<StringOrSymbol>, BeaverRubyError>>()?;
         let args = args.iter().map(|v| v.as_cow()).collect::<Result<Vec<Cow<'_, str>>, BeaverRubyError>>()?;
 
+        let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
+        let script_dir = Utf8Path::new(unsafe { script_dir.as_str()? });
+
         ctx.beaver().map_err(BeaverRubyError::from)?
-            .run(self.0.clone(), args.iter().map(|v| v.as_ref()))
+            .run_at(self.0.clone(), script_dir, args.iter().map(|v| v.as_ref()))
             .map_err(BeaverRubyError::from)
             .map_err(Into::into)
     }
@@ -53,8 +60,10 @@ impl TargetAccessor {
         let ctx = get_ctx();
         let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
         let target = self.0.clone();
+        let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
+        let script_dir = Utf8PathBuf::from_str(unsafe { script_dir.as_str()? }).unwrap();
         let handle: JoinHandle<Result<(), BeaverRubyError>> = std::thread::spawn(move || {
-            bvr.run(target, args.into_iter())
+            bvr.run_at(target, &script_dir, args.into_iter())
                 .map_err(BeaverRubyError::from)
         });
 

@@ -19,7 +19,7 @@ fn parse_objc() -> Result<(), Box<dyn Error>> {
         name() => "Obj-C_Project",
         build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/objc")?.canonicalize()?,
-        targets().len() => 1
+        targets().unwrap().len() => 1
     );
 
     let target: Arc<Target> = expect_target!(proj, "hello_objc",

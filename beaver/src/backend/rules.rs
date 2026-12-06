@@ -101,3 +101,14 @@ pub static CALLBACK: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
         pool: Some("callback".into()),
     }
 });
+
+pub static NINJA: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "ninja".into(),
+        command: format!("{} -C $ninjaBaseDir -f $ninjaFile $targets", tools::NINJA.get().as_path()).into(),
+        description: Some("building $targets".into()),
+        deps: None,
+        depfile: None,
+        pool: Some("external".into()),
+    }
+});

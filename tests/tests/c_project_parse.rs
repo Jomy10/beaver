@@ -24,7 +24,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
         name() => "MyProject",
         build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/c-project")?.canonicalize()?,
-        targets().len() => 1
+        targets().unwrap().len() => 1
     );
 
     expect_target!(proj, "HelloWorld",

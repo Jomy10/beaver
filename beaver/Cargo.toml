@@ -8,7 +8,7 @@ log = { workspace = true }
 semver = { workspace = true, features = ["serde"] }
 target-lexicon = { workspace = true }
 thiserror = { workspace = true }
-url = { workspace = true }
+url = { workspace = true, features = ["serde"] }
 rayon = { workspace = true }
 pathdiff = { workspace = true }
 shlex = { workspace = true }
@@ -16,7 +16,7 @@ strum = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "fast-rng", "macro-diagnostics"] }
 itertools = { workspace = true }
 libc = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 cmake-file-api = { workspace = true }
 cargo-manifest = { workspace = true }
@@ -30,6 +30,12 @@ postcard = { workspace = true, features = ["alloc"] }
 dashmap = { workspace = true, features = ["serde"] }
 blake3 = { workspace = true, features = ["serde"] }
 zerocopy = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+reqwest = { workspace = true }
+compress-tools = { workspace = true }
+git2 = { workspace = true }
+const_format = { workspace = true }
 
 spm-manifest = { path = "../spm-manifest" }
 utils = { path = "../utils", features = ["junctions"] }
@@ -37,7 +43,6 @@ socket-listener = { path = "../socket-listener" }
 pkgconfig-parser = { path = "../pkgconfig-parser" }
 
 [target.'cfg(windows)'.dependencies]
-sha2 = { version = "0.11.0" }
 
 [dev-dependencies]
 tempdir = { workspace = true }

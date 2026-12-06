@@ -2,12 +2,11 @@ use std::borrow::Cow;
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use crate::project::BeaverProject;
-use crate::project::traits::ProjectDetail;
+use crate::project::traits::{ProjectDetail, ProjectDetailWrapper};
 
 #[derive(Debug)]
 pub struct Project {
@@ -18,26 +17,22 @@ pub struct Project {
     detail: ProjectDetailWrapper,
 }
 
-#[derive(Debug)]
-struct ProjectDetailWrapper(pub(crate) UnsafeCell<MaybeUninit<Box<dyn ProjectDetail + Send + Sync>>>);
-
-// UnsafeCell is only used in initialization of the project to set the parent
-// never mutated after that
-unsafe impl Send for ProjectDetailWrapper {}
-unsafe impl Sync for ProjectDetailWrapper {}
-
 impl Project {
-    pub(crate) fn new_beaver(id: usize, name: Cow<'static, str>, base_dir: Utf8PathBuf, build_dir: Utf8PathBuf) -> Arc<Self> {
+    pub(crate) fn new(
+        id: usize, name: Cow<'static, str>,
+        base_dir: Utf8PathBuf, build_dir: Utf8PathBuf,
+        init_detail: impl FnOnce(Weak<Project>) -> Box<dyn ProjectDetail + Send + Sync>
+    ) -> Arc<Self> {
         let proj = Arc::new(Self {
             id,
             name,
             base_dir,
             build_dir,
-            detail: ProjectDetailWrapper(UnsafeCell::new(MaybeUninit::uninit()))
+            detail: ProjectDetailWrapper(UnsafeCell::new(MaybeUninit::uninit())),
         });
 
         let weak = Arc::downgrade(&proj);
-        unsafe { proj.detail.0.get().write(MaybeUninit::new(Box::new(BeaverProject::new(weak)))) };
+        unsafe { proj.detail.0.get().write(MaybeUninit::new(init_detail(weak))); };
 
         return proj;
     }
@@ -70,33 +65,3 @@ impl Deref for Project {
         self.detail()
     }
 }
-
-// impl ProjectDetail for Project {
-//     fn parent(&self) -> &crate::project::Project {
-//         &self
-//     }
-//
-//     fn targets<'a>(&'a self) -> Box<dyn std::ops::Deref<Target = Vec<Arc<Target>>> + 'a> {
-//         self.detail().targets()
-//     }
-//
-//     fn as_mutable(&self) -> Option<Box<&dyn super::traits::MutableProjectDetail>> {
-//         self.detail().as_mutable()
-//     }
-//
-//     fn get_target_by_id(&self, id: usize) -> crate::Result<Arc<Target>> {
-//         self.detail().get_target_by_id(id)
-//     }
-//
-//     fn get_target_by_name(&self, name: &str) -> crate::Result<Arc<Target>> {
-//         self.detail().get_target_by_name(name)
-//     }
-//
-//     fn default_executable(&self) -> Option<Arc<Target>> {
-//         self.detail().default_executable()
-//     }
-//
-//     fn try_as_mutable(&self) -> crate::Result<Box<&dyn super::traits::MutableProjectDetail>> {
-//         self.detail().try_as_mutable()
-//     }
-// }

@@ -18,7 +18,7 @@ fn parse() -> Result<(), Box<dyn Error>> {
     expect_struct!(proj,
         build_dir() in &base_dir.path().join("build"),
         base_dir() => std::path::absolute("../examples/dependencies")?.canonicalize()?,
-        targets().len() => 2
+        targets().unwrap().len() => 2
     );
 
     let target: Arc<Target> = expect_target!(proj, "MyMathLibrary",

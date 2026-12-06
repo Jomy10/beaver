@@ -58,7 +58,7 @@ pub fn beaver(
                     .map(|target_name| bvr.get_target(target_name))
                     .collect::<std::result::Result<Vec<Arc<Target>>, BeaverError>>()?)?;
             } else {
-                bvr.build(&bvr.get_current_project()?.targets())?;
+                bvr.build(&bvr.get_current_project()?.targets()?)?;
             }
         },
         FrontendCommand::Run { target, args } => {
@@ -66,7 +66,7 @@ pub fn beaver(
                 bvr.get_target(target)?
             } else {
                 let proj = bvr.get_current_project()?;
-                proj.default_executable()
+                proj.default_executable()?
                     .ok_or_else(|| Error::NoDefaultExecutable(proj.name().clone()))?
             };
 

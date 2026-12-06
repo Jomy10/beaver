@@ -1,6 +1,5 @@
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use log::*;
 use rayon::prelude::*;
@@ -14,19 +13,20 @@ use crate::target::Target;
 use crate::{Beaver, BeaverError, tools};
 
 impl Beaver {
-    /// This can only be called once per session. Builds the ninja.build file
+    /// This can only be called once per session. Builds the build.ninja file
     /// for all projects defined in Beaver
     pub(crate) fn write_ninja_file(&self) -> crate::Result<()> {
         trace!("Writing ninja file...");
 
-        let enable_unix_socket = AtomicBool::new(false);
+        let mut enable_unix_socket = false;
 
+        // TODO: resolve targets in parallel
         // Collect all targets
         let mut targets = Vec::new();
         for proj in self.projects().iter() {
-            for target in proj.targets().iter() {
+            for target in proj.targets()?.iter() {
                 if target.requires_unix_socket() {
-                    enable_unix_socket.store(true, Ordering::Relaxed);
+                    enable_unix_socket = true;
                 }
                 targets.push((proj.clone(), target.clone()));
             }
@@ -40,7 +40,7 @@ impl Beaver {
 
         let mut writer = ninja::Writer::default();
 
-        if enable_unix_socket.load(Ordering::Relaxed) {
+        if enable_unix_socket {
             let current_exe = std::env::current_exe()
                 .map_err(|err| BeaverError::io(err, "while getting current exe path"))?
                 .into_utf8_path_buf()
@@ -132,33 +132,35 @@ impl Beaver {
         }
     }
 
-    pub fn build(&self, targets: &[Arc<Target>]) -> crate::Result<()> {
-        self.hooks().run(Phase::Pre, PhaseStep::Build)?;
-
-        'build: {
-            if targets.len() == 0 {
-                let proj = match self.get_current_project() {
-                    Ok(proj) => proj,
-                    Err(err) => {
-                        match err {
-                            BeaverError::NoProjectWithId(0) => {},
-                            _ => panic!("Got unexpected error from get_current_project (bug)")
-                        }
-                        trace!("No project defined, not building anything.");
-                        break 'build;
-                    },
-                };
-                let targets = proj.targets();
-                let targets = targets.iter()
-                    .map(|target| target.ninja_name.as_str());
-                self.build_ninja_iter(targets)?;
-            } else {
-                let targets = targets.iter()
-                    .map(|target| target.ninja_name.as_str());
-                self.build_ninja_iter(targets)?;
-            }
+    pub fn build_without_hooks(&self, targets: &[Arc<Target>]) -> crate::Result<()> {
+        if targets.len() == 0 {
+            let proj = match self.get_current_project() {
+                Ok(proj) => proj,
+                Err(err) => {
+                    match err {
+                        BeaverError::NoProjectWithId(0) => {},
+                        _ => panic!("Got unexpected error from get_current_project (bug)")
+                    }
+                    trace!("No project defined, not building anything.");
+                    return Ok(());
+                },
+            };
+            let targets = proj.targets()?;
+            let targets = targets.iter()
+                .map(|target| target.ninja_name.as_str());
+            self.build_ninja_iter(targets)?;
+        } else {
+            let targets = targets.iter()
+                .map(|target| target.ninja_name.as_str());
+            self.build_ninja_iter(targets)?;
         }
 
+        Ok(())
+    }
+
+    pub fn build(&self, targets: &[Arc<Target>]) -> crate::Result<()> {
+        self.hooks().run(Phase::Pre, PhaseStep::Build)?;
+        self.build_without_hooks(targets)?;
         self.hooks().run(Phase::Post, PhaseStep::Build)
     }
 

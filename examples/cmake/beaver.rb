@@ -1,12 +1,6 @@
 build_dir "build"
 
-# TODO: fetch
-if !Dir.exist? "flatbuffers"
-  puts "Cloning flatbuffers..."
-  sh "git clone https://github.com/google/flatbuffers"
-end
-
-import_cmake "flatbuffers"
+import_cmake "FlatBuffers", "git:https://github.com/google/flatbuffers"
 
 # Execute this code before a build (only executed once per invocation)
 pre "build" do
@@ -16,12 +10,13 @@ pre "build" do
   # This will build and run the executable
   # TODO: pre "clean" do -> remove .fbs file OR: cleanup(file)
   flatc = flatbuffers.target("flatc")
-  flatc.run(["--cpp", "MyFileFormat.fbs"])
+  flatc.run("--cpp", "MyFileFormat.fbs")
 end
 
-pre "clean" do
-  File.delete("MyFileFormat_generated.h") if File.exist?("MyFileFormat_generated.h")
-end
+# TODO: clean list `clean file`
+# pre "clean" do
+#   File.delete("MyFileFormat_generated.h") if File.exist?("MyFileFormat_generated.h")
+# end
 
 Project(name: "MyFileFormat")
 
