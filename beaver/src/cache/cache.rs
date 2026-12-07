@@ -166,6 +166,22 @@ impl Cache {
         Ok(())
     }
 
+    /// Checks if all the specified files are present (does not check that these
+    /// are the only files present)
+    pub fn external_build_files_present<'a>(
+        &self,
+        build_files_dir: &Utf8Path,
+        files: impl Iterator<Item = &'a Utf8Path>
+    ) -> crate::Result<bool> {
+        let Some(cached_files) = self.data.external_build_files.get(build_files_dir) else { return Ok(false); };
+        for file in files {
+            if !cached_files.iter().any(|(f, _)| f == file) {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+
     pub fn external_build_files_changed(
         &self,
         build_files_dir: &Utf8Path,

@@ -95,6 +95,16 @@ pub enum BeaverError {
     #[error("Failed to parse CMake linker flags {0}")]
     CMakeCommandFragmentsShlexFailed(String),
 
+    // Meson
+    #[error("Failed to configure meson project at {0}: {1}")]
+    MesonConfigureFailed(Utf8PathBuf, String),
+    #[error("Failed to parse Meson files: {0}")]
+    MesonParse(serde_json::Error),
+    #[error("Failed to parse pkg-config for target {0}: {1}")]
+    MesonPkgConfigFailed(String, pkgconfig_parser::Error),
+    #[error("Failed to split {0} pkg-config of Meson target {1} ({2})")]
+    MesonPkgConfigShlexFailed(&'static str, String, String),
+
     // Version
     #[error(transparent)]
     InvalidSemver(#[from] semver::Error),

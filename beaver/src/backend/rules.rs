@@ -112,3 +112,14 @@ pub static NINJA: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
         pool: Some("external".into()),
     }
 });
+
+pub static MESON: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "meson".into(),
+        command: format!("{} compile -C $mesonBuildDir -j 0 $target", tools::MESON.get().as_path()).into(),
+        description: Some("building $target".into()),
+        deps: None,
+        depfile: None,
+        pool: Some("external".into()),
+    }
+});

@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::BufRead;
-use std::{fs, io, thread};
+use std::fs ;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{Arc, Weak};
 
 use boar::{Boa, Boas, BoasStr};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -16,6 +15,7 @@ use url::Url;
 use utils::sync::OnceTake;
 
 use crate::backend::{ninja, rules};
+use crate::project::utils::log_cmd_out;
 use crate::target::params::{ArtifactType, CStd, CxxStd, ExecutableArtifactType, Language, LibraryArtifactType};
 use crate::{Beaver, BeaverError, tools};
 use crate::lazy::Lazy;
@@ -30,7 +30,7 @@ pub struct CMakeProject {
 }
 
 impl super::Project {
-    pub(crate) fn new_cmake(
+    pub fn new_cmake(
         id: usize, name: Cow<'static, str>,
         base_dir: Utf8PathBuf, build_dir: Utf8PathBuf,
         init_targets: impl FnOnce(&super::Project) -> crate::Result<Vec<Arc<Target>>> + 'static
@@ -155,33 +155,7 @@ fn run_cmake(
         info!("{:?}", cmd);
 
         let mut process = cmd.spawn().map_err(|err| BeaverError::io(err, format!("while configuring CMake repo {}", source_path)))?;
-
-        let stdout = process.stdout.take().unwrap();
-        let stderr = process.stderr.take().unwrap();
-
-        thread::spawn(move || {
-            let reader = io::BufReader::new(stdout);
-            let mut lines = reader.lines();
-
-            while let Some(line) = lines.next() {
-                let line = line.unwrap();
-
-                log::info!(target: "cmake", "{line}");
-            }
-        });
-
-        let (stderr_tx, stderr_rx) = mpsc::channel();
-        thread::spawn(move || {
-            let reader = io::BufReader::new(stderr);
-            let mut lines = reader.lines();
-
-            while let Some(line) = lines.next() {
-                let line = line.unwrap();
-
-                log::warn!(target: "cmake", "{line}");
-                _ = stderr_tx.send(line);
-            }
-        });
+        let stderr_rx = log_cmd_out(&mut process, "cmake");
 
         let status = process.wait().map_err(|err| BeaverError::io(err, format!("while configuring CMake repo {}", source_path)))?;
         if !status.success() {

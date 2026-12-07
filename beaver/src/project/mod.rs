@@ -1,6 +1,8 @@
-use utils::moduse;
+use ::utils::moduse;
 
 moduse!(project);
 moduse!(beaver);
 moduse!(cmake);
+moduse!(meson);
 pub mod traits;
+pub(crate) mod utils;

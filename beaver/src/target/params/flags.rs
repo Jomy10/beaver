@@ -39,6 +39,12 @@ impl IntoPublicFlags for Vec<String> {
     }
 }
 
+impl IntoPublicFlags for std::iter::Empty<&'static str> {
+    fn iter_flags<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        Box::new(std::iter::empty())
+    }
+}
+
 pub(crate) struct CflagsAndHeaders {
     pub cflags: Arc<Flags>,
     pub headers: Vec<String>,

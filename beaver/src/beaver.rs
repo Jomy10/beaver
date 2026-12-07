@@ -18,7 +18,7 @@ use crate::cache::{Cache, Check, RemoteType};
 use crate::command::{Command, Commands};
 use crate::optimization_mode::OptimizationMode;
 use crate::phase_hook::{Phase, PhaseHooks, PhaseStep};
-use crate::project::{CMakeCache, Project, import_cmake_project};
+use crate::project::{CMakeCache, Project, import_cmake_project, import_meson_project};
 use crate::target::Target;
 use crate::target::params::{ArtifactType, ExecutableArtifactType};
 use crate::tools::set_target_triple;
@@ -34,6 +34,7 @@ pub struct Beaver {
     base_build_dir: Utf8PathBuf,
     /// base_dir/build/platform/etc
     build_dir: Utf8PathBuf,
+    external_build_files_dir: Utf8PathBuf,
     remote_file_path: Utf8PathBuf,
     optimization_mode: OptimizationMode,
     pub(crate) debug: bool,
@@ -66,6 +67,7 @@ impl Beaver {
         let objects_build_dir = build_dir
             .join(opt.lowercase_name())
             .join(target_triple.to_string());
+        let external_build_files_dir = objects_build_dir.join("__beaver_external");
         trace!("build dir = {build_dir:?}");
         trace!("objects build dir = {objects_build_dir:?}");
 
@@ -98,6 +100,7 @@ impl Beaver {
             base_dir: base_dir,
             base_build_dir: build_dir,
             build_dir: objects_build_dir,
+            external_build_files_dir,
             remote_file_path,
             optimization_mode: opt,
             debug,
@@ -199,15 +202,28 @@ impl Beaver {
         return proj;
     }
 
+    fn try_add_project(&self, create: impl FnOnce(usize) -> crate::Result<Arc<Project>>) -> crate::Result<Arc<Project>> {
+        let mut guard = self.projects.write();
+        let id = guard.len();
+        let proj = create(id)?;
+        guard.push(proj.clone());
+        if proj.is_mutable() {
+            self.set_current_project(id);
+        }
+        return Ok(proj);
+    }
+
     /// Copy a remote path to the local build directory. Can be used to import cmake projects, etc.
     pub fn get_or_copy_remote_path<'a>(&self, ty: RemoteType, url: Url) -> crate::Result<sync::nonpoison::MappedMutexGuard<'_, Utf8PathBuf>> {
         self.cache().get_or_copy_remote_path(self.temp_dir()?, &self.remote_file_path, ty, url)
     }
 
     pub fn import_cmake(self: &Arc<Beaver>, name: String, path: Utf8PathBuf, cmake_configure_flags: Vec<String>) -> Arc<Project> {
-        let name = name.into();
-        let build_dir = self.build_dir.join(&name);
-        self.add_project(import_cmake_project(self.clone(), path, name, build_dir, cmake_configure_flags))
+        self.add_project(import_cmake_project(self.clone(), path, name, self.external_build_files_dir.clone(), cmake_configure_flags))
+    }
+
+    pub fn import_meson(self: &Arc<Beaver>, name: Option<Cow<'static, str>>, path: Utf8PathBuf, config_flags: Vec<String>, add_file_deps: Vec<Utf8PathBuf>) -> crate::Result<Arc<Project>> {
+        self.try_add_project(import_meson_project(self.clone(), path, name, self.external_build_files_dir.clone(), config_flags, add_file_deps))
     }
 
     pub fn set_current_project(&self, id: usize) {

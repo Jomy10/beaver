@@ -82,6 +82,64 @@ fn import_cmake(ruby: &magnus::Ruby, args: &[magnus::Value]) -> Result<magnus::V
     }
 }
 
+fn import_meson(args: &[magnus::Value]) -> Result<ProjectAccessor, magnus::Error> {
+    // Params:
+    // - Name(s) of the meson project to import
+    // - path to meson project
+    // - An array of flags to pass to `meson configure`
+    // - Additional files to check for reconfigure. For example when using `--cross-file`,
+    //   the *crossfile*.ini can be passed here to reconfigure the meson project when
+    //   the crossfile has changed.
+    // Example:
+    // ```rb
+    // ini_file = File.absolute_path("emscripten.ini")
+    // import_meson "cairo", cairo_p, ["--cross-file", ini_file], [ini_file]
+    // ```
+    let args = magnus::scan_args::scan_args::<
+        (magnus::Value,), // required
+        (Option<magnus::Value>, Option<magnus::Value>, Option<magnus::Value>), // optional
+        (),
+        (),
+        (),
+        ()
+    >(args)?;
+
+    let (proj_name, url, meson_flags, additional_file_deps) = if args.optional.0.map(|v| ext::PathOrURL::try_from(v).is_ok()).unwrap_or(false) {
+        (Some(args.required.0), args.optional.0.unwrap(), args.optional.1, args.optional.2)
+    } else {
+        if args.optional.2.is_some() {
+            return Err(BeaverRubyError::TooManyArguments { function_name: "import_meson".to_string(), expected: "1 to 4 (project_name, url, configure_flags, additional_file_dependencies)".to_string() }.into());
+        }
+        (None, args.required.0, args.optional.0, args.optional.1)
+    };
+
+    let proj_name = proj_name.map(|proj_name| ext::StringOrSymbol::try_from(proj_name)).transpose()?;
+    let url = ext::PathOrURL::try_from(url)?;
+    let meson_flags: Vec<String> = meson_flags
+        .map(|value| ext::Array::<ext::Str, String>::try_from(value))
+        .transpose()?
+        .map(|a| a.into())
+        .unwrap_or_default();
+    let additional_dep_files = additional_file_deps
+        .map(|value| ext::Array::<ext::Path, Utf8PathBuf>::try_from(value))
+        .transpose()?
+        .map(|a| a.into())
+        .unwrap_or_default();
+
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let path = match url {
+        ext::PathOrURL::PathBuf(utf8_path_buf) => utf8_path_buf,
+        ext::PathOrURL::Git(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+        ext::PathOrURL::Web(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+    };
+
+    let proj = bvr.import_meson(proj_name.map(|v| v.into_static_cow()).transpose()?, path.clone(), meson_flags, additional_dep_files)
+        .map_err(BeaverRubyError::from)?;
+    Ok(ProjectAccessor(proj))
+}
+
 // TODO: optional splat -> cargo flags
 fn import_cargo(_dir: String) -> Result<(), magnus::Error> {
     todo!()
@@ -99,49 +157,6 @@ fn import_spm(_dir: String) -> Result<ProjectAccessor, magnus::Error> {
     // return Ok(project_accessor);
 }
 
-fn import_meson(_args: &[magnus::Value]) -> Result<(), magnus::Error> {
-    // Params:
-    // - path to meson project
-    // - An array of flags to pass to `meson configure`
-    // - Additional files to check for reconfigure. For example when using `--cross-file`,
-    //   the *crossfile*.ini can be passed here to reconfigure the meson project when
-    //   the crossfile has changed.
-    // Example:
-    // ```rb
-    // ini_file = File.absolute_path("emscripten.ini")
-    // import_meson cairo_p, ["--cross-file", ini_file], [ini_file]
-    // ```
-//     let args = magnus::scan_args::scan_args::<
-//         (String,), // required
-//         (Option<magnus::RArray>, Option<magnus::RArray>), // optional
-//         (),
-//         (),
-//         (),
-//         ()
-//     >(args)?;
-//     let dir = args.required.0;
-//
-//     let meson_flags = if let Some(flags) = args.optional.0 {
-//         flags.into_iter().map(|v| v.to_string()).collect()
-//     } else {
-//         Vec::new()
-//     };
-//     let meson_flags: Vec<_> = meson_flags.iter().map(|str| str.as_str()).collect();
-//
-//     let additional_dep_files = if let Some(files) = args.optional.1 {
-//         files.into_iter().map(|v| v.to_string()).collect()
-//     } else {
-//         Vec::new()
-//     };
-//     let additional_dep_files: Vec<_> = additional_dep_files.iter().map(|str| PathBuf::from(str)).collect();
-//
-//     let context = &CTX.get().unwrap().context();
-//     project::meson::import(&PathBuf::from(dir), &meson_flags, &additional_dep_files, &context)
-//         .map_err(|err| magnus::Error::from(BeaverRubyError::from(err)))?;
-//     Ok(())
-    todo!()
-}
-
 fn set_current_project(proj: magnus::Value) -> Result<(), magnus::Error> {
     let proj = StringOrSymbol::try_from(proj)?;
 
@@ -156,6 +171,7 @@ fn set_current_project(proj: magnus::Value) -> Result<(), magnus::Error> {
 
 pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("Project", magnus::function!(define_project, 1))?;
+    // TODO: import_cmake_all, ...
     ruby.define_global_function("import_cmake", magnus::function!(import_cmake, -1))?;
     ruby.define_global_function("import_cargo", magnus::function!(import_cargo, 1))?;
     ruby.define_global_function("import_spm", magnus::function!(import_spm, 1))?;

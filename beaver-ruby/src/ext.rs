@@ -6,6 +6,7 @@ use boar::{Boas, BoasStr};
 use camino::{Utf8Path, Utf8PathBuf};
 use magnus::try_convert::TryConvertOwned;
 use magnus::value::ReprValue;
+use utils::path::IntoUtf8PathBuf;
 
 use crate::BeaverRubyError;
 
@@ -116,7 +117,19 @@ impl TryFrom<magnus::Value> for PathOrURL {
                 };
                 Ok(PathOrURL::Git(url::Url::parse(&url).map_err(|err| BeaverRubyError::UrlParseError(value.inspect(), err))?))
             } else {
-                let url = url::Url::parse(str).map_err(|err| BeaverRubyError::UrlParseError(value.inspect(), err))?;
+                let url = match url::Url::parse(str) {
+                    Ok(url) => url,
+                    Err(url::ParseError::RelativeUrlWithoutBase) => {
+                        let ruby = magnus::Ruby::get()?;
+                        let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
+                        let script_dir = Utf8Path::new(unsafe { script_dir.as_str()? });
+                        let path = script_dir.join(str).canonicalize()
+                            .map_err(|err| BeaverRubyError::io(err, format!("while canonicalizing path to {}", str)))?
+                            .into_utf8_path_buf().unwrap();
+                        return Ok(PathOrURL::PathBuf(path));
+                    },
+                    Err(err) => Err(BeaverRubyError::UrlParseError(value.inspect(), err))?
+                };
                 if url.scheme() == "file" {
                     Ok(PathOrURL::PathBuf(Utf8PathBuf::from(str)))
                 } else {
