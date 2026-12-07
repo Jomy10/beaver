@@ -93,7 +93,8 @@ impl Target {
                     cflags: Box::new(cflags.clone()),
                     linker_flags: Box::new(linker_flags.clone()),
                     min_cstd: min_c_std,
-                    min_cxxstd: min_cxx_std
+                    min_cxxstd: min_cxx_std,
+                    generates_header: true
                 }),
                 TargetType::Executable => TargetDetail::Executable(target::Executable {})
             },
@@ -136,7 +137,7 @@ impl Target {
                     builds: vec![
                         BuildStmt {
                             outputs: outputs.clone(),
-                            implicit_outputs: &[],
+                            implicit_outputs: Boa::Borrowed(&[]),
                             rule: "callback".into(),
                             inputs: inputs.clone(),
                             implicit: implicit_dep.into(),

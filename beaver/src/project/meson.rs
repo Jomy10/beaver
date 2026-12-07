@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Weak};
 
+use boar::Boa;
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
 use log::{info, trace, warn};
@@ -57,22 +58,6 @@ impl ProjectDetail for MesonProject {
         None
     }
 }
-
-// #[self_referencing]
-// struct OwnedPkgConfig {
-//     file: Utf8PathBuf,
-//     data: String,
-//     #[borrows(data)]
-//     pkg_config: pkgconfig_parser::Result<pkgconfig_parser::PkgConfig<'static> >
-// }
-//
-// impl std::fmt::Debug for OwnedPkgConfig {
-//     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-//         self.with_pkg_config(|pkg_config| {
-//             std::fmt::Debug::fmt(pkg_config, f)
-//         })
-//     }
-// }
 
 /// similar to CMake
 pub(crate) fn import_meson_project(
@@ -237,6 +222,7 @@ fn parse_lib(artifact_ty: LibraryArtifactType, projid: usize, target: TargetInfo
             linker_flags,
             min_cstd: None,
             min_cxxstd: None,
+            generates_header: true // we don't know
         })
     ))
 }
@@ -290,7 +276,7 @@ fn parse_target<'a>(artifact_type: ArtifactType, description: Option<String>, pr
                 builds: vec![
                     ninja::BuildStmt {
                         outputs: [artifact_str.clone().into()].into(),
-                        implicit_outputs: &[],
+                        implicit_outputs: Boa::Borrowed(&[]),
                         rule: meson_rule.name.clone(),
                         inputs: [].into(),
                         implicit: [].into(),

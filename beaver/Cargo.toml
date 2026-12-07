@@ -21,7 +21,6 @@ serde_json = { workspace = true }
 cmake-file-api = { workspace = true }
 cargo-manifest = { workspace = true }
 globtree = { workspace = true }
-atomic_refcell = { workspace = true }
 ouroboros = { workspace = true }
 scoped-env = { workspace = true }
 camino = { workspace = true, features = ["serde1"] }

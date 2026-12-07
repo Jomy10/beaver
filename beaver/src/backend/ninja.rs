@@ -36,7 +36,7 @@ pub struct Rule<'a> {
 #[derive(Default, Debug)]
 pub struct BuildStmt<'a> {
     pub outputs: BoaVec<'a, BoasStr<'a>>,
-    pub implicit_outputs: &'a [BoasStr<'a>],
+    pub implicit_outputs: BoaVec<'a, BoasStr<'a>>,
     pub rule: BoasStr<'a>,
     pub inputs: BoaVec<'a, BoasStr<'a>>,
     /// `| a b`

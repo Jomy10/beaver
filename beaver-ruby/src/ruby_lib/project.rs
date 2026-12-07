@@ -148,13 +148,34 @@ fn import_cargo(_dir: String) -> Result<(), magnus::Error> {
     //     .map_err(|err| BeaverRubyError::from(err).into())
 }
 
-fn import_spm(_dir: String) -> Result<ProjectAccessor, magnus::Error> {
-    todo!()
-    // let context = &CTX.get().unwrap().context();
-    // let id = project::spm::import(&PathBuf::from(dir), &context)
-    //     .map_err(BeaverRubyError::from)?;
-    // let project_accessor = ProjectAccessor { id };
-    // return Ok(project_accessor);
+fn import_spm(args: &[magnus::Value]) -> Result<ProjectAccessor, magnus::Error> {
+    let args = magnus::scan_args::scan_args::<
+        (magnus::Value,), // required
+        (Option<magnus::Value>,), // optional
+        (),
+        (),
+        (),
+        ()
+    >(args)?;
+
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let url = ext::PathOrURL::try_from(args.required.0)?;
+    let flags = args.optional.0.map(ext::Array::<ext::Str, String>::try_from)
+        .transpose()?
+        .map(|arr| arr.into());
+
+    let path = match url {
+        ext::PathOrURL::PathBuf(utf8_path_buf) => utf8_path_buf,
+        ext::PathOrURL::Git(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+        ext::PathOrURL::Web(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+    };
+
+    bvr.import_spm(None, path, flags.unwrap_or(Vec::new()))
+        .map(|proj| ProjectAccessor(proj))
+        .map_err(BeaverRubyError::from)
+        .map_err(Into::into)
 }
 
 fn set_current_project(proj: magnus::Value) -> Result<(), magnus::Error> {
@@ -174,7 +195,7 @@ pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     // TODO: import_cmake_all, ...
     ruby.define_global_function("import_cmake", magnus::function!(import_cmake, -1))?;
     ruby.define_global_function("import_cargo", magnus::function!(import_cargo, 1))?;
-    ruby.define_global_function("import_spm", magnus::function!(import_spm, 1))?;
+    ruby.define_global_function("import_spm", magnus::function!(import_spm, -1))?;
     ruby.define_global_function("import_meson", magnus::function!(import_meson, -1))?;
 
     ruby.define_global_function("set_current_project", magnus::function!(set_current_project, 1))?;

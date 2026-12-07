@@ -5,6 +5,9 @@ pub struct Library {
     pub(crate) linker_flags: Box<dyn IntoPublicFlags>,
     pub(crate) min_cstd: Option<CStd>,
     pub(crate) min_cxxstd: Option<CxxStd>,
+    /// The header is generated, meaning that objects of dependants canot be
+    /// built before this target is created. True means maybe
+    pub(crate) generates_header: bool,
 }
 
 impl std::fmt::Debug for Library {

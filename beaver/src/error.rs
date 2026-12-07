@@ -105,6 +105,12 @@ pub enum BeaverError {
     #[error("Failed to split {0} pkg-config of Meson target {1} ({2})")]
     MesonPkgConfigShlexFailed(&'static str, String, String),
 
+    // SPM
+    #[error("Package.swift not found at {0}")]
+    NotASwiftPackagePath(Utf8PathBuf),
+    #[error("Failed to parse swift manifest: {0}")]
+    SPMManifestParseError(#[from] spm_manifest::Error),
+
     // Version
     #[error(transparent)]
     InvalidSemver(#[from] semver::Error),

@@ -416,7 +416,7 @@ fn get_executable(
                 builds: vec![
                     ninja::BuildStmt {
                         outputs: [artifact_path_str.clone()].into(),
-                        implicit_outputs: &[],
+                        implicit_outputs: Boa::Borrowed(&[]),
                         rule: ninja_rule.name.clone(),
                         inputs: [].into(),
                         implicit: [].into(),
@@ -538,6 +538,7 @@ fn get_library(
             linker_flags: Box::new(linker_flags),
             min_cstd: min_c_std,
             min_cxxstd: min_cxx_std,
+            generates_header: true
         }),
         artifacts: HashMap::from([(ArtifactType::Library(artifact_type), TargetArtifactData {
             ninja_name: Arc::new(format!("{}:{}", ninja_name, artifact_type)),
@@ -556,7 +557,7 @@ fn get_library(
                         outputs: [artifact_path_str.clone()].into(),
                         inputs: [].into(),
                         implicit: [].into(),
-                        implicit_outputs: &[],
+                        implicit_outputs: Boa::Borrowed(&[]),
                         order_only: &[],
                         vars: Boa::Owned(vec![
                             ("ninjaBaseDir".into(), build_dir.to_string().into()),
@@ -564,7 +565,7 @@ fn get_library(
                             ("targets".into(), target.name().clone())
                         ]),
                     },
-                    ninja::BuildStmt::phony(target.name().clone(), [artifact_path_str].into())
+                    ninja::BuildStmt::phony(BoasStr::Arc(target.ninja_name.clone()), [artifact_path_str].into())
                 ],
             })
         })),

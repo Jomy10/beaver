@@ -81,16 +81,20 @@ impl OptimizationMode {
 
     // Names //
     pub fn cmake_name(&self) -> &'static str {
-        match self {
-            Debug => "Debug",
-            Release => "Release",
-        }
+        self.pascal_case_name()
     }
 
     pub fn lowercase_name(&self) -> &'static str {
         match self {
             Debug => "debug",
             Release => "release",
+        }
+    }
+
+    pub fn pascal_case_name(&self) -> &'static str {
+        match self {
+            Debug => "Debug",
+            Release => "Release",
         }
     }
 

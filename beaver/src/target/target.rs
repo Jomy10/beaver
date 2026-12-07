@@ -126,10 +126,12 @@ impl Target {
         // the artifact of the dependant should have these as implicit dependencies
         add_artifact_implicit_dependencies: &mut Vec<BoasStr<'_>>,
         add_input_files: &mut Vec<BoasStr<'_>>,
+        add_object_implicit_dependencies: &mut Vec<BoasStr<'_>>,
     ) -> crate::Result<()> {
-        if !self.detail.is_lib() {
-            return Err(BeaverError::NotALibrary { target: self.name.clone(), qualified_name: self.ninja_name.to_string() });
-        }
+        let lib = match &self.detail {
+            TargetDetail::Library(lib) => lib,
+            TargetDetail::Executable(_) => return Err(BeaverError::NotALibrary { target: self.name.clone(), qualified_name: self.ninja_name.to_string() })
+        };
 
         let Some(data) = self.artifacts.iter()
             .find(|(a, _)| **a == ArtifactType::Library(artifact))
@@ -140,6 +142,10 @@ impl Target {
                 target: self.name.to_string()
             });
         };
+
+        if lib.generates_header {
+            add_object_implicit_dependencies.push(BoasStr::Arc(self.ninja_name.clone()))
+        }
 
         // let outdir = self.artifact_dir();
         // let outfile = outdir.join(artifact.file_name(&self.name)?);

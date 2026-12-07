@@ -85,6 +85,7 @@ impl Target {
                     linker_flags: Box::new(linker_flags.clone()),
                     min_cstd: min_c_std,
                     min_cxxstd: min_cxx_std,
+                    generates_header: false
                 }),
                 TargetType::Executable => TargetDetail::Executable(target::Executable {
 
@@ -339,7 +340,7 @@ impl Target {
 
             builds.push(ninja::BuildStmt {
                 outputs: Boa::Owned(vec![object_file.clone()]),
-                implicit_outputs: &[],
+                implicit_outputs: Boa::Borrowed(&[]),
                 rule: cc_rule.clone(),
                 inputs: Boa::Owned(vec![Boas::Owned(source.to_string())]),
                 implicit: BoaVec::Arc(dependency_steps.clone()),

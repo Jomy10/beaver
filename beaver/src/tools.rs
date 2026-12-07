@@ -185,3 +185,13 @@ pub static MESON: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
 pub static SH: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
     Tool { name: "sh", aliases: Some(&["zsh", "bash", "fish", "csh", "tcsh", "ksh", "powershell"]), env: Some("SHELL") }.find()
 });
+
+#[cfg(target_os = "macos")]
+pub static XCRUN: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
+    Tool { name: "xcrun", ..Default::default() }.find()
+});
+
+#[cfg(target_os = "macos")]
+pub static XCODE_SELECT: ConstLazy<Utf8PathBuf> = ConstLazy::new(|| {
+    Tool { name: "xcode-select", ..Default::default() }.find()
+});

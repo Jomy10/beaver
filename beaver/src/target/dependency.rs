@@ -371,7 +371,7 @@ impl DependencyResolved {
         linker_flags: &mut impl FlagWriter,
         artifact_implicit_dependencies: &mut Vec<BoasStr<'_>>,
         // e.g. when generating headers
-        _object_implicit_dependencies: &mut Vec<BoasStr<'_>>,
+        object_implicit_dependencies: &mut Vec<BoasStr<'_>>,
         // e.g. static libraries are put in this
         artifact_input_files: &mut Vec<BoasStr<'_>>,
         min_cstd: &mut Option<CStd>,
@@ -385,7 +385,7 @@ impl DependencyResolved {
                 cflags.extend(lib.cflags.iter_flags());
                 linker_flags.extend(lib.linker_flags.iter_flags());
 
-                target.link_against_flags(*artifact, linker_flags, artifact_implicit_dependencies, artifact_input_files)?;
+                target.link_against_flags(*artifact, linker_flags, artifact_implicit_dependencies, artifact_input_files, object_implicit_dependencies)?;
 
                 if let Some(std) = lib.min_cstd {
                     *min_cstd = Some(min_cstd.map(|min_std| min_std.max(&std)).unwrap_or(std));
