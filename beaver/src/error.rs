@@ -111,6 +111,14 @@ pub enum BeaverError {
     #[error("Failed to parse swift manifest: {0}")]
     SPMManifestParseError(#[from] spm_manifest::Error),
 
+    // Cargo
+    #[error("When importing a cargo workspace, the member needs to be specified")]
+    CargoWorkspaceMemberNotSpecified,
+    #[error("No member named {} found in cargo workspace. Valid member names are: {}", .0, .1.join(", "))]
+    CargoWorkspaceNoMember(Cow<'static, str>, Vec<String>),
+    #[error("Failed to parse cargo manifest: {0}")]
+    CargoManifestParseError(#[from] cargo_manifest::Error),
+
     // Version
     #[error(transparent)]
     InvalidSemver(#[from] semver::Error),

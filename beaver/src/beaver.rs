@@ -18,7 +18,7 @@ use crate::cache::{Cache, Check, RemoteType};
 use crate::command::{Command, Commands};
 use crate::optimization_mode::OptimizationMode;
 use crate::phase_hook::{Phase, PhaseHooks, PhaseStep};
-use crate::project::{CMakeCache, Project, import_cmake_project, import_meson_project, import_spm_project};
+use crate::project::{CMakeCache, Project, import_cargo_project, import_cmake_project, import_meson_project, import_spm_project};
 use crate::target::Target;
 use crate::target::params::{ArtifactType, ExecutableArtifactType};
 use crate::tools::set_target_triple;
@@ -228,6 +228,11 @@ impl Beaver {
 
     pub fn import_spm(self: &Arc<Beaver>, name: Option<Cow<'static, str>>, path: Utf8PathBuf, build_flags: Vec<String>) -> crate::Result<Arc<Project>> {
         self.try_add_project(import_spm_project(self.clone(), path, name, build_flags))
+    }
+
+    pub fn import_cargo(self: &Arc<Beaver>, name: Option<Cow<'static, str>>, path: Utf8PathBuf, flags: Vec<String>) -> crate::Result<Arc<Project>> {
+        let target = path.join("target").join(self.optimization_mode().lowercase_name());
+        self.try_add_project(import_cargo_project(self.clone(), path, target, name, flags))
     }
 
     pub fn set_current_project(&self, id: usize) {

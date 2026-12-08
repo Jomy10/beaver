@@ -141,11 +141,50 @@ fn import_meson(args: &[magnus::Value]) -> Result<ProjectAccessor, magnus::Error
 }
 
 // TODO: optional splat -> cargo flags
-fn import_cargo(_dir: String) -> Result<(), magnus::Error> {
-    todo!()
-    // let context = &CTX.get().unwrap().context();
-    // project::cargo::import(&PathBuf::from(dir), vec![], &context)
-    //     .map_err(|err| BeaverRubyError::from(err).into())
+fn import_cargo(args: &[magnus::Value]) -> Result<ProjectAccessor, magnus::Error> {
+    let args = magnus::scan_args::scan_args::<
+        (magnus::Value,), // required
+        (Option<magnus::Value>, Option<magnus::Value>), // optional
+        (),
+        (),
+        (),
+        ()
+    >(args)?;
+
+    let (proj_name, url, meson_flags) = if args.optional.0.map(|v| ext::PathOrURL::try_from(v).is_ok()).unwrap_or(false) {
+        (Some(args.required.0), args.optional.0.unwrap(), args.optional.1)
+    } else {
+        if args.optional.1.is_some() {
+            return Err(BeaverRubyError::TooManyArguments { function_name: "import_cargo".to_string(), expected: "1 to 3 (project_name, url, build_flags)".to_string() }.into());
+        }
+        (None, args.required.0, args.optional.0)
+    };
+
+    let proj_name = proj_name
+        .map(|proj_name| ext::StringOrSymbol::try_from(proj_name))
+        .transpose()?
+        .map(|proj_name| proj_name.into_static_cow())
+        .transpose()?;
+    let url = ext::PathOrURL::try_from(url)?;
+    let flags: Vec<String> = meson_flags
+        .map(|value| ext::Array::<ext::Str, String>::try_from(value))
+        .transpose()?
+        .map(|a| a.into())
+        .unwrap_or_default();
+
+    let ctx = get_ctx();
+    let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
+
+    let path = match url {
+        ext::PathOrURL::PathBuf(utf8_path_buf) => utf8_path_buf,
+        ext::PathOrURL::Git(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+        ext::PathOrURL::Web(url) => bvr.get_or_copy_remote_path(RemoteType::Git, url).map_err(BeaverRubyError::from)?.to_path_buf(),
+    };
+
+    bvr.import_cargo(proj_name, path, flags)
+        .map(|proj| ProjectAccessor(proj))
+        .map_err(BeaverRubyError::from)
+        .map_err(Into::into)
 }
 
 fn import_spm(args: &[magnus::Value]) -> Result<ProjectAccessor, magnus::Error> {
@@ -194,7 +233,7 @@ pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("Project", magnus::function!(define_project, 1))?;
     // TODO: import_cmake_all, ...
     ruby.define_global_function("import_cmake", magnus::function!(import_cmake, -1))?;
-    ruby.define_global_function("import_cargo", magnus::function!(import_cargo, 1))?;
+    ruby.define_global_function("import_cargo", magnus::function!(import_cargo, -1))?;
     ruby.define_global_function("import_spm", magnus::function!(import_spm, -1))?;
     ruby.define_global_function("import_meson", magnus::function!(import_meson, -1))?;
 

@@ -128,9 +128,31 @@ pub static SWIFT: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
     Rule {
         name: "swift".into(),
         command: format!("{} build --package-path $baseDir --product $product -Xswiftc -emit-objc-header $flags", tools::SWIFT.get().as_path()).into(),
-        description: Some("building SPM target $product".into()),
+        description: Some("building $product".into()),
         deps: None,
         depfile: None,
         pool: Some("external".into()),
+    }
+});
+
+pub static CARGO_WORKSPACE: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "cargo_workspace".into(),
+        command: format!("cd $workspaceDir && {} build $cargoArgs --package $target", tools::CARGO.get().as_path()).into(),
+        description: Some("building $target".into()),
+        deps: None,
+        depfile: None,
+        pool: Some("external".into())
+    }
+});
+
+pub static CARGO: ConstLazy<Rule<'static>> = ConstLazy::new(|| {
+    Rule {
+        name: "cargo".into(),
+        command: format!("cd $cargoDir && {} build $cargoArgs", tools::CARGO.get().as_path()).into(),
+        description: Some("building $cargoDir".into()),
+        deps: None,
+        depfile: None,
+        pool: Some("external".into())
     }
 });

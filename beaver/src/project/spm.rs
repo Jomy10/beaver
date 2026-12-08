@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use boar::BoasStr;
 use camino::Utf8PathBuf;
 use itertools::Itertools;
-use log::{info, warn};
+use log::*;
 use utils::sync::OnceTake;
 
 use crate::backend::{ninja, rules};

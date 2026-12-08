@@ -10,7 +10,6 @@ target-lexicon = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 rayon = { workspace = true }
-pathdiff = { workspace = true }
 shlex = { workspace = true }
 strum = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "fast-rng", "macro-diagnostics"] }
@@ -21,14 +20,11 @@ serde_json = { workspace = true }
 cmake-file-api = { workspace = true }
 cargo-manifest = { workspace = true }
 globtree = { workspace = true }
-ouroboros = { workspace = true }
-scoped-env = { workspace = true }
 camino = { workspace = true, features = ["serde1"] }
 boar = { workspace = true }
 postcard = { workspace = true, features = ["alloc"] }
 dashmap = { workspace = true, features = ["serde"] }
 blake3 = { workspace = true, features = ["serde"] }
-zerocopy = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }

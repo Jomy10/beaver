@@ -37,6 +37,25 @@ impl Project {
         return proj;
     }
 
+    pub(crate) fn try_new(
+        id: usize, name: Cow<'static, str>,
+        base_dir: Utf8PathBuf, build_dir: Utf8PathBuf,
+        init_detail: impl FnOnce(Weak<Project>) -> crate::Result<Box<dyn ProjectDetail + Send + Sync>>
+    ) -> crate::Result<Arc<Self>> {
+        let proj = Arc::new(Self {
+            id,
+            name,
+            base_dir,
+            build_dir,
+            detail: ProjectDetailWrapper(UnsafeCell::new(MaybeUninit::uninit())),
+        });
+
+        let weak = Arc::downgrade(&proj);
+        unsafe { proj.detail.0.get().write(MaybeUninit::new(init_detail(weak)?)); };
+
+        return Ok(proj);
+    }
+
     pub fn id(&self) -> usize {
         self.id
     }

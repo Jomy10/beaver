@@ -19,4 +19,5 @@ beaver-frontend = { path = "../beaver-frontend" }
 [dev-dependencies]
 regex = { workspace = true }
 itertools = { workspace = true }
+semver = { workspace = true }
 utils = { path = "../utils" }

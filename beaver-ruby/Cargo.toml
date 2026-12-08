@@ -16,7 +16,6 @@ strum = { workspace = true }
 console = { workspace = true }
 camino = { workspace = true }
 boar = { workspace = true }
-ouroboros = { workspace = true }
 globtree = { workspace = true }
 
 beaver = { path = "../beaver" }
