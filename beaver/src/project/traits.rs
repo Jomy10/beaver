@@ -47,6 +47,9 @@ pub trait ProjectDetail {
 
 pub trait MutableProjectDetail {
     fn add_target(&self, target: Target) -> Arc<Target>;
+
+    fn add_cflag(&self, cflag: String);
+    fn add_linker_flag(&self, lflag: String);
 }
 
 #[derive(Debug)]

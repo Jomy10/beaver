@@ -23,7 +23,7 @@ fn build_dir(ruby: &magnus::Ruby, args: magnus::RArray) -> Result<magnus::RStrin
 
 pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("build_dir", magnus::function!(build_dir, -2))?;
-    // deprecated
+    // deprecated TODO: add to project
     // ruby.define_global_function("add_global_cflags", magnus::function!(add_global_cflags, 1))?;
     // ruby.define_global_function("add_global_linker_flags", magnus::function!(add_global_linker_flags, 1))?;
 

@@ -1,9 +1,11 @@
 use std::borrow::Cow;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::sync::nonpoison::RwLock;
+use std::sync::nonpoison::{Mutex, RwLock};
 
 use camino::Utf8PathBuf;
+use log::warn;
 
 use crate::project::traits::{MutableProjectDetail, ProjectDetail};
 use crate::target::Target;
@@ -11,6 +13,11 @@ use crate::target::Target;
 pub struct BeaverProject {
     parent: Weak<crate::project::Project>,
     targets: RwLock<Vec<Arc<Target>>>,
+
+    // Added to each target
+    targets_added: AtomicBool,
+    add_flag_logged: AtomicBool,
+    flags: Mutex<(Vec<String>, Vec<String>)>,
 }
 
 impl crate::project::Project {
@@ -24,7 +31,16 @@ impl BeaverProject {
         Box::new(Self {
             parent,
             targets: RwLock::new(Vec::new()),
+            targets_added: false.into(),
+            add_flag_logged: false.into(),
+            flags: Mutex::new((Vec::new(), Vec::new()))
         })
+    }
+
+    fn log_flag_if_targets_added(&self) {
+        if self.targets_added.load(Ordering::Relaxed) && !self.add_flag_logged.swap(true, Ordering::Relaxed) {
+            warn!("Adding flags to project {} while there are already targets defined in the project. Existing targets will not received the flag", self.parent().name)
+        }
     }
 }
 
@@ -46,6 +62,7 @@ impl ProjectDetail for BeaverProject {
 
 impl MutableProjectDetail for BeaverProject {
     fn add_target(&self, mut target: Target) -> Arc<Target> {
+        self.targets_added.store(true, Ordering::Relaxed);
         let mut guard = self.targets.write();
         let id = guard.len();
         target.id = Some(id);
@@ -55,5 +72,15 @@ impl MutableProjectDetail for BeaverProject {
         let target = Arc::new(target);
         guard.push(target.clone());
         return target;
+    }
+
+    fn add_cflag(&self, cflag: String) {
+        self.log_flag_if_targets_added();
+        self.flags.lock().0.push(cflag);
+    }
+
+    fn add_linker_flag(&self, lflag: String) {
+        self.log_flag_if_targets_added();
+        self.flags.lock().1.push(lflag);
     }
 }

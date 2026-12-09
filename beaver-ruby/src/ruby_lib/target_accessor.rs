@@ -13,21 +13,6 @@ use crate::ext::StringOrSymbol;
 use crate::ruby_lib::dependency::DependencyAccessor;
 use crate::{BeaverRubyError, ext, get_ctx};
 
-// /// Split on the value where `predicate` is false
-// fn split_iter<Iter: Iterator>(iter: Iter, predicate: impl Fn(&Iter::Item) -> bool) -> (std::vec::IntoIter<Iter::Item>, std::iter::Peekable<Iter>) {
-//     let mut first_part = Vec::new();
-//     let mut iter = iter.peekable();
-//     while let Some(n) = iter.peek() {
-//         if predicate(n) {
-//             first_part.push(iter.next().unwrap());
-//         } else {
-//             break;
-//         }
-//     }
-//
-//     return (first_part.into_iter(), iter);
-// }
-
 #[magnus::wrap(class = "TargetAccessor")]
 pub struct TargetAccessor(pub Arc<Target>);
 
@@ -150,10 +135,6 @@ impl TargetAccessor {
     fn name(&self) -> magnus::RString {
         let ruby = unsafe { magnus::Ruby::get_unchecked() };
         ruby.str_new(self.0.name().as_ref())
-        // let context = &CTX.get().unwrap().context();
-        // context.with_project_and_target::<magnus::RString, BeaverError>(&TargetRef { target: self.id, project: self.projid }, |_, target| {
-        //     Ok(ruby.str_new(target.name()))
-        // }).map_err(|err| BeaverRubyError::from(err).into())
     }
 }
 
