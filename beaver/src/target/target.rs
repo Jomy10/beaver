@@ -15,7 +15,7 @@ use crate::target::{Dependency, DependencyResolved, Executable, Library};
 use crate::{Beaver, BeaverError};
 use crate::target::params::{ArtifactType, Language, LibraryArtifactType, Version};
 
-pub type FragmentFn = Box<dyn for<'a> FnOnce(&'a Beaver, &'a Target, &'a Utf8Path) -> crate::Result<ninja::Fragment<'a>> + Send>;
+pub type FragmentFn = Box<dyn for<'a> FnOnce(&Beaver, &'a Target, &Utf8Path) -> crate::Result<ninja::Fragment<'a>> + Send>;
 
 #[derive(Debug)]
 pub struct TargetArtifactData {

@@ -1,5 +1,7 @@
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::nonpoison::Mutex;
 
 use log::*;
 use rayon::prelude::*;
@@ -8,39 +10,70 @@ use utils::path::IntoUtf8PathBuf;
 
 use crate::backend::ninja;
 use crate::phase_hook::{Phase, PhaseStep};
-use crate::project::Project;
 use crate::target::Target;
 use crate::{Beaver, BeaverError, tools};
 
+// #[ouroboros::self_referencing]
+// struct FragmentsResult<'a> {
+//     targets: Vec<(Box<dyn Deref<Target = Vec<Arc<Target>>> + 'a>,)>,
+// }
+//
 impl Beaver {
     /// This can only be called once per session. Builds the build.ninja file
     /// for all projects defined in Beaver
     pub(crate) fn write_ninja_file(&self) -> crate::Result<()> {
         trace!("Writing ninja file...");
 
-        let mut enable_unix_socket = false;
+        let projects = self.projects();
+        let enable_unix_socket: AtomicBool = false.into();
+        // hold targets for as long as writer lives
+        let targets = boxcar::Vec::new();
+        let writer = Mutex::new(ninja::Writer::default());
 
-        // TODO: resolve targets in parallel
-        // Collect all targets
-        let mut targets = Vec::new();
-        for proj in self.projects().iter() {
-            for target in proj.targets()?.iter() {
-                if target.requires_unix_socket() {
-                    enable_unix_socket = true;
-                }
-                targets.push((proj.clone(), target.clone()));
-            }
-        }
+        projects
+            .par_iter()
+            .try_for_each(|proj| -> crate::Result<()> {
+                let idx = targets.push(proj.targets()?.clone());
 
-        let fragments: Vec<ninja::Fragment> = targets.par_iter()
-            .map(|(proj, target): &(Arc<Project>, Arc<Target>)| {
-                let make_frag = target.ninja_fragment.take().unwrap();
-                make_frag(self, &target, &proj.base_dir)
-            }).collect::<crate::Result<Vec<_>>>()?;
+                targets[idx]
+                    .par_iter()
+                    .try_for_each(|target| -> crate::Result<()> {
+                        if target.requires_unix_socket() {
+                            enable_unix_socket.store(true, Ordering::Relaxed);
+                        }
 
-        let mut writer = ninja::Writer::default();
+                        let make_frag = target.ninja_fragment.take().unwrap();
+                        let frag = make_frag(self, &target, &proj.base_dir)?;
+                        writer.lock().merge(frag);
 
-        if enable_unix_socket {
+                        Ok(())
+                    })
+            })?;
+
+//         // TODO: resolve targets in parallel
+//         // Collect all targets
+//         let mut targets = Vec::new();
+//         for proj in self.projects().iter() {
+//             for target in proj.targets()?.iter() {
+//                 if target.requires_unix_socket() {
+//                     enable_unix_socket = true;
+//                 }
+//                 targets.push((proj.clone(), target.clone()));
+//             }
+//         }
+//
+//         let fragments: Vec<ninja::Fragment> = targets.par_iter()
+//             .map(|(proj, target): &(Arc<Project>, Arc<Target>)| {
+//                 let make_frag = target.ninja_fragment.take().unwrap();
+//                 make_frag(self, &target, &proj.base_dir)
+//             }).collect::<crate::Result<Vec<_>>>()?;
+//
+//         let mut writer = ninja::Writer::default();
+
+        let mut writer = writer.lock();
+
+        if enable_unix_socket.load(Ordering::Relaxed) {
+
             let current_exe = std::env::current_exe()
                 .map_err(|err| BeaverError::io(err, "while getting current exe path"))?
                 .into_utf8_path_buf()
@@ -64,9 +97,9 @@ impl Beaver {
             depth: self.external_depth
         });
 
-        for frag in fragments {
-            writer.merge(frag);
-        }
+        // for frag in fragments {
+        //     writer.merge(frag);
+        // }
 
         writer.write(self.ninja_file())
     }
