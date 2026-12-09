@@ -195,7 +195,9 @@ pub enum BeaverError {
     #[error("Checksum verification failed for {0}")]
     ChecksumFailed(String),
     #[error("Couldn't fetch {0}: {1}")]
-    RemoteFileRequestFailed(Url, reqwest::Error),
+    RemoteFileRequestFailed(Url, ureq::Error),
+    #[error("{0} failed with status {1}: {2}")]
+    RemoteFileFailedStatus(Url, ureq::http::StatusCode, String),
     #[error("Failed to decode hex: {0}")]
     HexDecodeFailed(#[from] hex::FromHexError),
     #[error("Failed to uncompress downloaded file: {0}")]

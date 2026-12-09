@@ -11,12 +11,22 @@ use utils::path::IntoUtf8PathBuf;
 use crate::BeaverError;
 
 fn download_file(url: &Url, dest: &mut File) -> crate::Result<()> {
-    let mut resp = reqwest::blocking::get(url.clone())
-        .and_then(|resp| resp.error_for_status())
+    let resp = ureq::get(url.as_str())
+        .call()
         .map_err(|err| BeaverError::RemoteFileRequestFailed(url.clone(), err))?;
 
+    let status = resp.status();
+    if status.is_client_error() || status.is_server_error() {
+        let body = resp.into_body()
+            .with_config()
+            .limit(64 * 1024)
+            .read_to_string()
+            .unwrap_or_default();
+        return Err(BeaverError::RemoteFileFailedStatus(url.clone(), status, body))
+    }
 
-    io::copy(&mut resp, dest).map_err(|err| BeaverError::io(err, format!("while writing request from {} to file", url)))?;
+    let mut reader = resp.into_body().into_reader();
+    io::copy(&mut reader, dest).map_err(|err| BeaverError::io(err, format!("while writing request from {} to file", url)))?;
     dest.flush().map_err(|err| BeaverError::io(err, format!("while flushing file")))?;
 
     Ok(())

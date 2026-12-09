@@ -27,7 +27,7 @@ dashmap = { workspace = true, features = ["serde"] }
 blake3 = { workspace = true, features = ["serde"] }
 sha2 = { workspace = true }
 hex = { workspace = true }
-reqwest = { workspace = true }
+ureq = { workspace = true }
 compress-tools = { workspace = true }
 git2 = { workspace = true }
 const_format = { workspace = true }

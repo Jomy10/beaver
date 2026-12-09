@@ -61,7 +61,8 @@ bon = "3.10.3"
 textwrap = "0.16.4"
 sha2 = "0.11.3"
 hex = "0.4.3"
-reqwest = { version = "0.13.5", features = ["blocking"] }
+ureq = "3.6.0"
+# reqwest = { version = "0.13.5", features = ["blocking"] }
 compress-tools = "0.16.1"
 git2 = "0.21.0"
 const_format = "0.2.37"
