@@ -20,6 +20,7 @@ globtree = { workspace = true }
 
 beaver = { path = "../beaver" }
 utils = { path = "../utils", features = ["junctions"] }
+pkgconfig-parser = { path = "../pkgconfig-parser" }
 
 # [build-dependencies]
 # pkg-config = "0.3"

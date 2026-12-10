@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fs;
 
 use beaver::target::params::{LibraryArtifactType, VersionReq};
 use beaver::target::{DependencyData, PkgconfigFlagOption};
@@ -74,7 +75,7 @@ fn new_system_framework(name: String) -> DependencyAccessor {
     DependencyAccessor(DependencyData::new_system_framework(name))
 }
 
-fn flags(args: magnus::RHash) -> DependencyAccessor {
+fn flags(args: magnus::RHash) -> Result<DependencyAccessor, magnus::Error> {
     let flags_args = Args::new("flags")
         .with_arg("cflags")
         .with_arg("headers")
@@ -96,10 +97,28 @@ fn flags(args: magnus::RHash) -> DependencyAccessor {
         }
     }
 
-    DependencyAccessor(DependencyData::Flags {
+    Ok(DependencyAccessor(DependencyData::Flags {
         cflags,
         linker_flags: flag_args.get::<ext::StringOrArray>("linker_flags")?.into()
-    })
+    }))
+}
+
+fn new_pkgconfig_direct(file: magnus::Value) -> Result<DependencyAccessor, magnus::Error> {
+    let file = ext::Path::try_from(file)?;
+    let file_contents = fs::read_to_string(file).map_err(|err| BeaverRubyError::io(err, format!("while reading pkg-config file {}", file)))?;
+    let pkg_config = pkgconfig_parser::PkgConfig::parse(&file_contents)?;
+    let cflags = pkg_config.cflags()
+        .map(|cflags| shlex::split(&cflags).ok_or_else(|| BeaverRubyError::PkgConfigFileInvalid(file.to_path_buf(), cflags.into_owned())))
+        .transpose()?
+        .unwrap_or_default();
+    let linker_flags = pkg_config.libs()
+        .map(|linker_flags| shlex::split(&linker_flags).ok_or_else(|| BeaverRubyError::PkgConfigFileInvalid(file.to_path_buf(), linker_flags.into_owned())))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(DependencyAccessor(DependencyData::Flags {
+        cflags,
+        linker_flags
+    }))
 }
 
 pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
@@ -111,12 +130,11 @@ pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("system_lib", magnus::function!(new_system, 1))?;
     ruby.define_global_function("system_framework", magnus::function!(new_system_framework, 1))?;
     ruby.define_global_function("flags", magnus::function!(flags, -1))?;
+    // pkf-config directly from a file
+    ruby.define_global_function("pkgconfig_direct", magnus::function!(new_pkgconfig_direct, 1))?;
 
     // TODO
-    // pkf-config directly from a file
-    //     ruby.define_global_function("pkgconfig_direct", magnus::function!(DependencyWrapper::new_pkgconfig_direct, 1))?;
-    // reimplement these
-    //     ruby.define_global_function("flags", magnus::function!(DependencyWrapper::new_flags, 1))?;
+    // reimplement this
     //     ruby.define_global_function("file_dep", magnus::function!(DependencyWrapper::new_file, 1))?;
     // also add framework + xcframework like static and dynamic
 

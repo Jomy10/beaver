@@ -5,6 +5,7 @@ use std::process::ExitStatus;
 
 use beaver::BeaverError;
 use beaver::target::params::Language;
+use camino::Utf8PathBuf;
 use magnus::value::ReprValue;
 
 use crate::safe_access::SafeAccessRubyValue;
@@ -56,6 +57,8 @@ pub enum BeaverRubyError {
     NotADependency(String),
     #[error("Invalid key '{0}', expected 'public' and/or 'private'")]
     InvalidKeyForFlags(String),
+    #[error("Pkg-config file {0} is invalid. Could not parse flags '{1}'")]
+    PkgConfigFileInvalid(Utf8PathBuf, String),
 
     // Paths
     #[error("Couldn't convert path to utf8: {0}")]

@@ -7,13 +7,14 @@ Capable build system and command runner for any project.
 
 Projects can be built programmatically because configuration is written in Ruby.
 
-It is an excellent replacement for make and cmake. Beaver also integrates with
-other build systems so you can have dependencies that use other build systems.
+It is an excellent replacement for CMake. Beaver also integrates with CMake and other build systems like Meson, so you can import dependencies with no problem.
 
 ## Example
 
 ```ruby
 Project(name: "Game")
+
+import_meson "vips", "git:https://github.com/libvips/libvips"
 
 C::Library(
   name: "Physics",
@@ -30,7 +31,8 @@ C::Library(
   include: "include/renderer",
   dependencies: [
     pkgconfig("SDL2"),
-    system_lib("pthread")
+    system_lib("pthread"),
+    "vips:vips"
   ]
 )
 
@@ -41,6 +43,15 @@ C::Executable(
   dependencies: ["Physics", "Renderer"]
 )
 ```
+
+## Features
+
+Beaver's features includes, but is not limited to:
+- Import CMake, Meson, Cargo and Swift Package Manager projects (e.g. `import_cmake "ProjectName" "path/to/project")
+- Download dependency sources automatically (e.g. `import_cmake "FlatBuffers", "git:https://github.com/google/flatbuffers"`)
+- Build static, dynamic libraries and executables from simple definitions
+- Pkg-config output
+- Dependency management
 
 ## Building
 
@@ -55,7 +66,7 @@ cargo build -p beaver-cli
 
 **from source**
 ```sh
-cargo +nightly install --git https://github.com/jomy10/beaver
+cargo +nightly install --git https://codeberg.org/jomy10/beaver
 ```
 
 ## Documentation

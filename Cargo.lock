@@ -200,6 +200,7 @@ dependencies = [
  "globtree",
  "log",
  "magnus",
+ "pkgconfig-parser",
  "shlex 2.0.1",
  "strum",
  "target-lexicon",
