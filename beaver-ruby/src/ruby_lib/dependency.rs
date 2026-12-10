@@ -2,9 +2,12 @@ use std::borrow::Cow;
 
 use beaver::target::params::{LibraryArtifactType, VersionReq};
 use beaver::target::{DependencyData, PkgconfigFlagOption};
+use camino::Utf8Path;
 use magnus::value::ReprValue;
 use magnus::TryConvert;
 
+use crate::args::Args;
+use crate::ruby_lib::target_accessor::TargetAccessor;
 use crate::{BeaverRubyError, ext, get_ctx};
 
 #[magnus::wrap(class = "Dependency")]
@@ -71,6 +74,34 @@ fn new_system_framework(name: String) -> DependencyAccessor {
     DependencyAccessor(DependencyData::new_system_framework(name))
 }
 
+fn flags(args: magnus::RHash) -> DependencyAccessor {
+    let flags_args = Args::new("flags")
+        .with_arg("cflags")
+        .with_arg("headers")
+        .with_alias("include", "headers")
+        .with_arg("linker_flags");
+
+    flags_args.parsed_from_hash(args)?;
+
+    let mut cflags = flags_args.get::<ext::StringOrArray>("cflags")?
+        .map(Into::<Vec<String>>::into)
+        .unwrap_or_default();
+
+    if let Some(headers) = flags_args.get::<ext::StringOrArray>("headers")? {
+        let script_dir: magnus::RString = ruby.module_kernel().funcall("__dir__", ())?;
+        let script_dir = Utf8Path::new(unsafe { script_dir.as_str()? });
+        let headers: Vec<String> = headers.into();
+        for header in headers {
+            cflags.push(script_dir.join(header).into_string());
+        }
+    }
+
+    DependencyAccessor(DependencyData::Flags {
+        cflags,
+        linker_flags: flag_args.get::<ext::StringOrArray>("linker_flags")?.into()
+    })
+}
+
 pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     let _class = ruby.define_class("Dependency", ruby.class_object())?;
 
@@ -79,6 +110,8 @@ pub fn register(ruby: &magnus::Ruby) -> Result<(), BeaverRubyError> {
     ruby.define_global_function("pkgconfig", magnus::function!(new_pkgconfig, -1))?;
     ruby.define_global_function("system_lib", magnus::function!(new_system, 1))?;
     ruby.define_global_function("system_framework", magnus::function!(new_system_framework, 1))?;
+    ruby.define_global_function("flags", magnus::function!(flags, -1))?;
+
     // TODO
     // pkf-config directly from a file
     //     ruby.define_global_function("pkgconfig_direct", magnus::function!(DependencyWrapper::new_pkgconfig_direct, 1))?;
