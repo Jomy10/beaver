@@ -156,6 +156,8 @@ pub enum BeaverError {
     // Path
     #[error("{0}")]
     NonUTF8Path(BoxIntoUtf8PathError),
+    #[error("{}{} is not a symlink", .0, if let Some(v) = .1 { format!("{v}: ") } else { "".to_string() })]
+    NotASymlink(Utf8PathBuf, Option<String>),
 
     // Triple
     #[error("Unknon target os {0}")]

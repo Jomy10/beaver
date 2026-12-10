@@ -32,7 +32,7 @@ pub struct Beaver {
     color_enabled: bool,
     base_dir: Utf8PathBuf,
     base_build_dir: Utf8PathBuf,
-    /// base_dir/build/platform/etc
+    /// base_dir/build/platform/opt
     build_dir: Utf8PathBuf,
     external_build_files_dir: Utf8PathBuf,
     remote_file_path: Utf8PathBuf,
@@ -65,8 +65,8 @@ impl Beaver {
         trace!("Initializing beaver...");
         let build_dir = build_dir.into_utf8_path_buf()?;
         let objects_build_dir = build_dir
-            .join(opt.lowercase_name())
-            .join(target_triple.to_string());
+            .join(target_triple.to_string())
+            .join(opt.lowercase_name());
         let external_build_files_dir = objects_build_dir.join("__beaver_external");
         trace!("build dir = {build_dir:?}");
         trace!("objects build dir = {objects_build_dir:?}");
@@ -138,6 +138,10 @@ impl Beaver {
 
     pub fn base_build_dir(&self) -> &Utf8Path {
         &self.base_build_dir
+    }
+
+    pub fn build_dir(&self) -> &Utf8Path {
+        &self.build_dir
     }
 
     pub(crate) fn temp_dir(&self) -> crate::Result<&Utf8Path> {

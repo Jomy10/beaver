@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::marker::PhantomData;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use log::warn;
+use log::*;
 use sha2::Digest;
 use url::Url;
 use utils::path::IntoUtf8PathBuf;
@@ -11,6 +11,8 @@ use utils::path::IntoUtf8PathBuf;
 use crate::BeaverError;
 
 fn download_file(url: &Url, dest: &mut File) -> crate::Result<()> {
+    info!("Downloading {url}");
+
     let resp = ureq::get(url.as_str())
         .call()
         .map_err(|err| BeaverError::RemoteFileRequestFailed(url.clone(), err))?;

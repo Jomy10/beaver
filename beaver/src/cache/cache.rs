@@ -248,6 +248,7 @@ impl Cache {
             let path = match ty {
                 RemoteType::Http => unzip_url::<sha2::Sha256>(url, None, temp_dir, remote_paths_path)?,
                 RemoteType::Git => {
+                    info!("Cloning git repository {}", url.as_str());
                     git2::Repository::clone_recurse(url.as_str(), &dest_path)?;
                     dest_path
                 },

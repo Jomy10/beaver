@@ -1,3 +1,4 @@
+use std::fs;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +14,6 @@ use crate::phase_hook::{Phase, PhaseStep};
 use crate::target::Target;
 use crate::{Beaver, BeaverError, tools};
 
-// #[ouroboros::self_referencing]
-// struct FragmentsResult<'a> {
-//     targets: Vec<(Box<dyn Deref<Target = Vec<Arc<Target>>> + 'a>,)>,
-// }
-//
 impl Beaver {
     /// This can only be called once per session. Builds the build.ninja file
     /// for all projects defined in Beaver
@@ -28,7 +24,9 @@ impl Beaver {
         let enable_unix_socket: AtomicBool = false.into();
         // hold targets for as long as writer lives
         let targets = boxcar::Vec::new();
-        let writer = Mutex::new(ninja::Writer::default());
+        let mut writer = ninja::Writer::default();
+        writer.add_var("builddir".into(), self.build_dir().as_str().into());
+        let writer = Mutex::new(writer);
 
         projects
             .par_iter()
@@ -49,26 +47,6 @@ impl Beaver {
                         Ok(())
                     })
             })?;
-
-//         // TODO: resolve targets in parallel
-//         // Collect all targets
-//         let mut targets = Vec::new();
-//         for proj in self.projects().iter() {
-//             for target in proj.targets()?.iter() {
-//                 if target.requires_unix_socket() {
-//                     enable_unix_socket = true;
-//                 }
-//                 targets.push((proj.clone(), target.clone()));
-//             }
-//         }
-//
-//         let fragments: Vec<ninja::Fragment> = targets.par_iter()
-//             .map(|(proj, target): &(Arc<Project>, Arc<Target>)| {
-//                 let make_frag = target.ninja_fragment.take().unwrap();
-//                 make_frag(self, &target, &proj.base_dir)
-//             }).collect::<crate::Result<Vec<_>>>()?;
-//
-//         let mut writer = ninja::Writer::default();
 
         let mut writer = writer.lock();
 
@@ -188,6 +166,10 @@ impl Beaver {
             self.build_ninja_iter(targets)?;
         }
 
+        if let Err(err) = self.create_build_symlink() {
+            error!("Could not create symlink: {}", err);
+        }
+
         Ok(())
     }
 
@@ -200,6 +182,29 @@ impl Beaver {
     fn build_ninja_iter<'a>(&self, targets: impl Iterator<Item = &'a str>) -> crate::Result<()> {
         self.ninja(self.verbose, self.debug, targets, false)?;
         self.ninja(self.verbose, self.debug, ["-t", "cleandead"].into_iter(), false)?;
+
+        Ok(())
+    }
+
+    /// Create the build/opt shortcut if it does not yet exist
+    fn create_build_symlink(&self) -> crate::Result<()> {
+        let symlink = self.base_build_dir().join(self.optimization_mode().lowercase_name());
+        if !symlink.exists() {
+            utils::fs::symlink_dir(self.build_dir(), &symlink).map_err(|err| BeaverError::io(err, "while creating symlinkg {symlink}"))?;
+        }
+
+        let symmeta = fs::symlink_metadata(&symlink).map_err(|err| BeaverError::io(err, ". Fetching metadata failed for {symlink} (you might be lacking permissions)."))?;
+
+        if !symmeta.is_symlink() {
+            return Err(BeaverError::NotASymlink(symlink, Some("Could not create symlink".to_string())));
+        }
+
+        if fs::read_link(&symlink).as_ref().map_or(None, |v| Some(v.as_path())) != Some(self.build_dir().as_std_path()) {
+            trace!("Replacing symlink {}", symlink);
+
+            fs::remove_file(&symlink).map_err(|err| BeaverError::io(err, format!("while removing previous symlink {symlink}")))?;
+            utils::fs::symlink_dir(self.build_dir(), &symlink).map_err(|err| BeaverError::io(err, format!("while creating symlink {symlink}")))?;
+        }
 
         Ok(())
     }
