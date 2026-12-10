@@ -1,4 +1,4 @@
-#![feature(once_cell_try, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock, mapped_lock_guards, iter_collect_into)]
+#![feature(once_cell_try, once_cell_try_insert, sync_nonpoison, nonpoison_mutex, nonpoison_rwlock, mapped_lock_guards, iter_collect_into)]
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 use utils::moduse;

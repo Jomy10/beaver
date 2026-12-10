@@ -1,12 +1,14 @@
 use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::sync::nonpoison::{Mutex, RwLock};
 
 use camino::Utf8PathBuf;
 use log::warn;
+use url::Url;
 
+use crate::BeaverError;
 use crate::project::traits::{MutableProjectDetail, ProjectDetail};
 use crate::target::Target;
 
@@ -18,6 +20,8 @@ pub struct BeaverProject {
     targets_added: AtomicBool,
     add_flag_logged: AtomicBool,
     flags: Mutex<(Vec<String>, Vec<String>)>,
+
+    homepage: OnceLock<Url>,
 }
 
 impl crate::project::Project {
@@ -33,7 +37,8 @@ impl BeaverProject {
             targets: RwLock::new(Vec::new()),
             targets_added: false.into(),
             add_flag_logged: false.into(),
-            flags: Mutex::new((Vec::new(), Vec::new()))
+            flags: Mutex::new((Vec::new(), Vec::new())),
+            homepage: OnceLock::new()
         })
     }
 
@@ -67,8 +72,9 @@ impl MutableProjectDetail for BeaverProject {
         let id = guard.len();
         target.id = Some(id);
         assert_eq!(target.projid, self.parent().id());
-        // target.projid = self.id.unwrap();
-        // target.build_dir = self.parent().build_dir.join(target.name.as_ref());
+        if let Some(url) = self.homepage.get() && target.homepage.is_none() {
+            target.homepage = Some(url.clone());
+        }
         let target = Arc::new(target);
         guard.push(target.clone());
         return target;
@@ -82,5 +88,13 @@ impl MutableProjectDetail for BeaverProject {
     fn add_linker_flag(&self, lflag: String) {
         self.log_flag_if_targets_added();
         self.flags.lock().1.push(lflag);
+    }
+
+    fn set_homepage(&self, url: Url) -> crate::Result<()> {
+        if self.homepage.try_insert(url).is_err() {
+            Err(BeaverError::HomepageAlreadySet(self.parent().name.clone()))
+        } else {
+            Ok(())
+        }
     }
 }

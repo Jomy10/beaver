@@ -95,6 +95,10 @@ pub enum BeaverError {
     #[error("Failed to parse CMake linker flags {0}")]
     CMakeCommandFragmentsShlexFailed(String),
 
+    // Mutable project
+    #[error("Homepage for project {0} is already set")]
+    HomepageAlreadySet(Cow<'static, str>),
+
     // Meson
     #[error("Failed to configure meson project at {0}: {1}")]
     MesonConfigureFailed(Utf8PathBuf, String),

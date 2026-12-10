@@ -14,9 +14,11 @@ fn define_project(ruby: &magnus::Ruby, args: magnus::RHash) -> Result<ProjectAcc
     let ctx = get_ctx();
     let bvr = ctx.beaver().map_err(BeaverRubyError::from)?;
 
+    // TODO: allow Project(name)
     let mut proj_args = Args::new("Project")
         .with_arg("name")
-        .with_arg("base_dir");
+        .with_arg("base_dir")
+        .with_arg("homepage");
 
     args.foreach(|key: magnus::Symbol, value: magnus::Value| {
         proj_args.set(&key.name()?, value)?;
@@ -33,9 +35,13 @@ fn define_project(ruby: &magnus::Ruby, args: magnus::RHash) -> Result<ProjectAcc
     };
 
     let proj = bvr.new_project(
-        proj_args.get_required::<StringOrSymbol>("name")?.into_static_cow()?,
+        proj_args.get_required::<ext::StringOrSymbol>("name")?.into_static_cow()?,
         base_dir
     );
+
+    if let Some(url) = proj_args.get::<ext::Url>("homepage")? {
+        proj.set_homepage(url.into())?;
+    }
 
     let project_accessor = ProjectAccessor(proj);
 

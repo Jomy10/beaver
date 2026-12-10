@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use itertools::Itertools;
+use url::Url;
 
 use crate::BeaverError;
 use crate::target::Target;
@@ -50,6 +51,7 @@ pub trait MutableProjectDetail {
 
     fn add_cflag(&self, cflag: String);
     fn add_linker_flag(&self, lflag: String);
+    fn set_homepage(&self, url: Url);
 }
 
 #[derive(Debug)]
