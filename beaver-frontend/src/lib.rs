@@ -1,8 +1,10 @@
-#![feature(once_cell_try)]
+#![feature(once_cell_try, formatting_options)]
 
 moduse!(error);
 
 use std::ffi::OsStr;
+use std::fmt::{self, FormattingOptions};
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -15,7 +17,7 @@ use utils::moduse;
 use utils::path::IntoUtf8PathBuf;
 use utils::sync::OnceTake;
 
-pub use beaver::{Beaver, BeaverError, OptimizationMode};
+pub use beaver::{Beaver, BeaverError, OptimizationMode, PrintOptions};
 
 pub enum FrontendCommand<'a> {
     Build {
@@ -25,7 +27,7 @@ pub enum FrontendCommand<'a> {
         target: Option<&'a str>,
         args: Option<Box<dyn Iterator<Item = &'a str> + 'a>>
     },
-    List,
+    List(PrintOptions),
     Artifact {
         target: &'a str,
         artifact: Option<&'a str>,
@@ -76,7 +78,12 @@ pub fn beaver(
                 bvr.run(target, (&[] as &[&OsStr]).into_iter())?;
             }
         },
-        FrontendCommand::List => todo!(),
+        FrontendCommand::List(opts) => {
+            let mut stdout = StdoutWriter(std::io::stdout().lock());
+            let mut formatter = FormattingOptions::new()
+                .create_formatter(&mut stdout);
+            bvr.print(&mut formatter, opts)?;
+        },
         FrontendCommand::Artifact { target: target_name, artifact, display_artifact } => {
             let target = bvr.get_target(target_name)?;
             if let Some(artifact) = artifact {
@@ -169,4 +176,19 @@ pub unsafe fn close(
     handle.join().map_err(|err| Error::ruby_panic(err))?;
 
     Ok(())
+}
+
+struct StdoutWriter<'a>(std::io::StdoutLock<'a>);
+
+impl fmt::Write for StdoutWriter<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write_all(s.as_bytes())
+            .map_err(|_| fmt::Error)
+    }
+}
+
+impl Drop for StdoutWriter<'_> {
+    fn drop(&mut self) {
+        _ = self.0.flush();
+    }
 }

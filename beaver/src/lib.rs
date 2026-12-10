@@ -16,6 +16,7 @@ pub mod target;
 pub mod tools;
 moduse!(beaver);
 moduse!(beaver_ninja);
+moduse!(beaver_print);
 moduse!(error);
 moduse!(optimization_mode);
 // moduse!(_print);

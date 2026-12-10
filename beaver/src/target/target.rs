@@ -77,6 +77,14 @@ impl Target {
         self.description.as_ref().map(|s| s.as_str())
     }
 
+    pub fn homepage(&self) -> Option<&Url> {
+        self.homepage.as_ref()
+    }
+
+    pub fn license(&self) -> Option<&[String]> {
+        self.license.as_ref().map(|l| l.as_slice())
+    }
+
     pub fn requires_unix_socket(&self) -> bool {
         self.socket_callback.is_some()
     }

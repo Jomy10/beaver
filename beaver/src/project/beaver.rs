@@ -63,6 +63,10 @@ impl ProjectDetail for BeaverProject {
     }
 
     fn is_mutable(&self) -> bool { true }
+
+    fn homepage(&self) -> Option<&Url> {
+        self.homepage.get()
+    }
 }
 
 impl MutableProjectDetail for BeaverProject {

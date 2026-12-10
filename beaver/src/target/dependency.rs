@@ -214,6 +214,22 @@ pub enum DependencyResolved {
     },
 }
 
+impl DependencyResolved {
+    pub fn fmt(&self, bvr: &Beaver, f: &mut std::fmt::Formatter<'_>) -> crate::Result<()> {
+        match self {
+            DependencyResolved::Target(target, library_artifact_type) => {
+                let project = bvr.get_project(target.projid())?;
+                f.write_fmt(format_args!("{}:{}:{}", project.name(), target.name(), library_artifact_type))?;
+                Ok(())
+            },
+            DependencyResolved::Flags { cflags, linker_flags } => {
+                f.write_fmt(format_args!("{{ cflags: {}, linker_flags: {} }}", cflags.join(", "), linker_flags.join(", ")))?;
+                Ok(())
+            },
+        }
+    }
+}
+
 impl DependencyData {
     fn resolve(self) -> crate::Result<DependencyResolved> {
         match self {

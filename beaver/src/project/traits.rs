@@ -37,6 +37,10 @@ pub trait ProjectDetail {
             .cloned())
     }
 
+    fn homepage(&self) -> Option<&Url> {
+        None
+    }
+
     fn is_mutable(&self) -> bool {
         self.as_mutable().is_some()
     }
@@ -51,7 +55,7 @@ pub trait MutableProjectDetail {
 
     fn add_cflag(&self, cflag: String);
     fn add_linker_flag(&self, lflag: String);
-    fn set_homepage(&self, url: Url);
+    fn set_homepage(&self, url: Url) -> crate::Result<()>;
 }
 
 #[derive(Debug)]

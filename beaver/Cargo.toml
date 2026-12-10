@@ -32,6 +32,7 @@ compress-tools = { workspace = true }
 git2 = { workspace = true }
 const_format = { workspace = true }
 boxcar = { workspace = true }
+console = { workspace = true }
 
 spm-manifest = { path = "../spm-manifest" }
 utils = { path = "../utils", features = ["junctions"] }

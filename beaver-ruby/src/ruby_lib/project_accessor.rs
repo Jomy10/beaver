@@ -5,7 +5,7 @@ use beaver::project::Project;
 use magnus::Module;
 use magnus::value::ReprValue;
 
-use crate::{BeaverRubyError, ext, get_ctx};
+use crate::{BeaverRubyError, get_ctx};
 
 use super::target_accessor::TargetAccessor;
 

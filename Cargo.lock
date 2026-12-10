@@ -132,6 +132,7 @@ dependencies = [
  "cmake-file-api",
  "colog",
  "compress-tools",
+ "console",
  "const_format",
  "dashmap",
  "git2",

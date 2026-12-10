@@ -57,8 +57,12 @@ pub enum BeaverRubyError {
     NotADependency(String),
     #[error("Invalid key '{0}', expected 'public' and/or 'private'")]
     InvalidKeyForFlags(String),
+
+    // Pkg-config
     #[error("Pkg-config file {0} is invalid. Could not parse flags '{1}'")]
     PkgConfigFileInvalid(Utf8PathBuf, String),
+    #[error("Couldn't parse pkg-config file {0}: {1}")]
+    PkgConfigParseFailed(Utf8PathBuf, pkgconfig_parser::Error),
 
     // Paths
     #[error("Couldn't convert path to utf8: {0}")]

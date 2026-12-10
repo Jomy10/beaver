@@ -1,7 +1,7 @@
 # Beaver
 
-[![docs](https://gh-stamps.vercel.app/api/docs?fontSize=14&borderRadius=10&borderWidth=1&padding=10&backgroundColor=9f6118&color=ffcda0&borderColor=e98d22&icon=book-medical&fontWeight=bold)](https://docs.beaver.jomy.dev)
-[![download](https://gh-stamps.vercel.app/api/v4.3.0?fontSize=14&borderRadius=10&borderWidth=1&padding=10&backgroundColor=9f6118&color=ffcda0&borderColor=e98d22&icon=download&fontWeight=bold)](https://codeberg.org/Jomy10/beaver/releases/tag/4.3.0)
+[![docs](https://img.shields.io/badge/docs-view-blue?style=for-the-badge)](https://docs.beaver.jomy.dev)
+[![download](https://codeberg.org/jomy10/beaver/badges/release.svg?style=for-the-badge)](https://codeberg.org/jomy10/beaver/releases/latest)
 
 Capable build system and command runner for any project.
 

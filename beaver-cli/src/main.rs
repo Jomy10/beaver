@@ -160,9 +160,74 @@ fn run<'a>() -> Result<(), MainError<'a>> {
             .collect_dash("script-args")
             .build())
 
-            // TODO: clean
+        .subcommand(Command::builder()
+            .name("list")
+            .long_name("list")
+            .short_name('l')
+            .help("Print the projects available, the targets associated with those projects and any other information requested")
+            .as_arg(true)
+            .arg(Arg::builder()
+                .name("informational")
+                .long("info")
+                .short('i')
+                .help("Print information about the projects and targets like homepage, base directory, build directory, ...")
+                .build())
+            .arg(Arg::builder()
+                .name("informational-project")
+                .long("info-project")
+                .help("Print information about the projects like homepage, base directory, build directory, ...")
+                .build())
+            .arg(Arg::builder()
+                .name("informational-target")
+                .long("info-target")
+                .help("Print information about the targets like homepage, description, version, ...")
+                .build())
+            .arg(Arg::builder()
+                .name("no-targets")
+                .long("no-targets")
+                .help("Don't print targets")
+                .build())
+            .arg(Arg::builder()
+                .name("target-type")
+                .long("target-type")
+                .short('y')
+                .help("Print the target type next to the target (lib/exe)")
+                .build())
+            .arg(Arg::builder()
+                .name("target-language")
+                .long("target-language")
+                .short('l')
+                .help("Print the target's language next to the target")
+                .build())
+            .arg(Arg::builder()
+                .name("artifacts")
+                .long("artifacts")
+                .short('a')
+                .help("Print the artifacts that each target produces")
+                .build())
+            .arg(Arg::builder()
+                .name("artifacts-path")
+                .long("artifacts-path")
+                .short('p')
+                .help("Print the path to each artifact next to the name of the artifacts")
+                .build())
+            .arg(Arg::builder()
+                .name("dependencies")
+                .long("dependencies")
+                .short('d')
+                .help("Print the direct dependencies of each target")
+                .build())
+            .arg(Arg::builder()
+                .name("dependencies-recursive")
+                .long("dependencies-recursive")
+                .short('r')
+                .help("Print the dependencies recursively")
+                .build())
+            .args(bvr_args.iter().cloned())
+            .collect_dash("script-args")
+            .build())
 
-            // TODO: list
+            // TODO: clean
 
         .subcommand(Command::builder()
             .name("help")
@@ -225,7 +290,21 @@ fn run<'a>() -> Result<(), MainError<'a>> {
             target: subcmd.positional("TARGET").map(|m| m.as_str()),
             args: subcmd.positional("ARGS").map(|m| m.iter()),
         }, &subcmd)?,
-        "list" => call_frontend(FrontendCommand::List, subcmd)?,
+        "list" => call_frontend(FrontendCommand::List(beaver_frontend::PrintOptions {
+            informational_project: subcmd.arg("informational").map(|_| true)
+                .or(subcmd.arg("informational-project").map(|_| true))
+                .unwrap_or(false),
+            informational_target: subcmd.arg("informational").map(|_| true)
+                .or(subcmd.arg("informational-target").map(|_| true))
+                .unwrap_or(false),
+            targets: subcmd.arg("no-targets").map(|_| false).unwrap_or(true),
+            target_type: subcmd.arg("target-type").map(|_| true).unwrap_or(false),
+            target_language: subcmd.arg("target-language").map(|_| true).unwrap_or(false),
+            artifacts: subcmd.arg("artifacts").map(|_| true).unwrap_or(false),
+            artifact_path: subcmd.arg("artifacts-path").map(|_| true).unwrap_or(false),
+            dependencies: subcmd.arg("dependencies").map(|_| true).unwrap_or(false),
+            dependencies_recursive: subcmd.arg("dependencies-recursive").map(|_| true).unwrap_or(false),
+        }), subcmd)?,
         "help" => {
             match subcmd.positional("SUBCOMMAND") {
                 Some(PositionalMatch::Str(name)) => {

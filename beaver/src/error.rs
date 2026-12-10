@@ -222,6 +222,8 @@ pub enum BeaverError {
 
     #[error("Cannot clone beaver error")]
     TryCloneError,
+    #[error(transparent)]
+    FmtErro(#[from] std::fmt::Error)
 }
 
 impl BeaverError {

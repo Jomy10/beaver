@@ -40,7 +40,9 @@ fn define_project(ruby: &magnus::Ruby, args: magnus::RHash) -> Result<ProjectAcc
     );
 
     if let Some(url) = proj_args.get::<ext::Url>("homepage")? {
-        proj.set_homepage(url.into())?;
+        proj.try_as_mutable()
+            .and_then(|proj| proj.set_homepage(url.into()))
+            .map_err(BeaverRubyError::from)?;
     }
 
     let project_accessor = ProjectAccessor(proj);
