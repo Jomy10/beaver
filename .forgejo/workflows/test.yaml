@@ -1,0 +1,74 @@
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - os: linux
+            arch: x86_64
+            libc: gnu
+            runner: ubuntu-x64
+          - os: linux
+            arc: arm64
+            libc: gnu
+            runner: ubuntu-arm
+
+    name: test-${{ matrix.platform.os }}-${{ matrix.plaform.arch }}
+    runs-on: ${{ matrix.platform.runner }}
+    env:
+      RUBY_VERSION: 4.0.7
+      RUBY_BASE_PATH: /opt/rubies
+      RUBY_PATH: /opt/rubies/ruby-$RUBY_VERSION
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+            if [ "${{ matrix.platform.os }}" = "linux" ]; then
+              if [ "${{ matrix.platform.libc }}" = "musl" ]; then
+                apk add --no-cache ca-certificates file bash build-base gcc binutils curl linux-headers gmp-dev yaml-dev wget make
+              else
+                apt-get update
+                apt-get install -y file curl clang libclang-dev wget libgmp3-dev libyaml-dev
+              fi
+            else
+              echo "TODO"
+              exit 1
+            fi
+
+      - name: Install rust
+        run:
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain nightly
+
+      - name: Create ruby path
+        run: |
+          # Create path to rubies
+          [ -d "$RUBY_BASE_PATH" ] || mkdir -p "$RUBY_BASE_PATH"
+
+      - name: Download ruby
+        run: |
+            curl -OL "https://codeberg.org/Jomy10/ruby-bin/releases/download/$RUBY_VERSION/${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-$RUBY_VERSION.tar.gz"
+            tar -xvfz "${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-$RUBY_VERSION.tar.gz"
+            cp -r $RUBY_VERSION $RUBY_PATH
+
+      - name: List versions
+        run: |
+            . "$HOME/.cargo/env"
+            cargo --version
+            $RUBY_PATH/bin/ruby --version
+
+      - name: Build beaver
+        run: |
+            . "$HOME/.cargo/env"
+            RUBY=$RUBY_PATH/bin/ruby cargo build --release --locked
+
+      - name: Run test suite
+        run: |
+            . "$HOME/.cargo/env"
+            RUBY=$RUBY_PATH/bin/ruby cargo test --release --locked

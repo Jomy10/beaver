@@ -2,11 +2,6 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      reason:
-        description: "Reason for manual run"
-        required: false
-        default: "Manual rerun"
 
 jobs:
   build-linux:
