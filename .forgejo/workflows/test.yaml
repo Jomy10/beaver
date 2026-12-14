@@ -18,12 +18,13 @@ jobs:
             libc: gnu
             runner: ubuntu-arm
 
-    name: test-${{ matrix.platform.os }}-${{ matrix.plaform.arch }}
+    name: test-${{ matrix.platform.os }}-${{ matrix.platform.arch }}
     runs-on: ${{ matrix.platform.runner }}
     env:
-      RUBY_VERSION: 4.0.7
+      RUBY_VERSION: 4.0.10
       RUBY_BASE_PATH: /opt/rubies
       RUBY_PATH: /opt/rubies/ruby-$RUBY_VERSION
+      RUBY_TAR: ${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-$RUBY_VERSION.tar.gz
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -53,8 +54,9 @@ jobs:
 
       - name: Download ruby
         run: |
-            curl -OL "https://codeberg.org/Jomy10/ruby-bin/releases/download/$RUBY_VERSION/${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-$RUBY_VERSION.tar.gz"
-            tar -xvfz "${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-$RUBY_VERSION.tar.gz"
+            echo "Downloading and extracting $RUBY_TAR"
+            curl -OL "https://codeberg.org/Jomy10/ruby-bin/releases/download/$RUBY_VERSION/$RUBY_TAR"
+            tar -xvzf "$RUBY_TAR"
             cp -r $RUBY_VERSION $RUBY_PATH
 
       - name: List versions
