@@ -3,9 +3,6 @@ on:
     branches: [master]
   workflow_dispatch:
 
-env:
-  RUBY_VERSION: 4.0.10
-
 jobs:
   test-linux:
     strategy:
@@ -24,9 +21,10 @@ jobs:
     name: test-${{ matrix.platform.os }}-${{ matrix.platform.arch }}
     runs-on: ${{ matrix.platform.runner }}
     env:
+      RUBY_VERSION: 4.0.10
       RUBY_BASE_PATH: /opt/rubies
-      RUBY_PATH: /opt/rubies/ruby-${{ env.RUBY_VERSION }}
-      RUBY_TAR: ${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-${{ env.RUBY_VERSION }}.tar.gz
+      RUBY_PATH: /opt/rubies/ruby-4.0.10
+      RUBY_TAR: ${{ matrix.platform.os }}-${{ matrix.platform.arch }}-ruby-4.0.10.tar.gz
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
