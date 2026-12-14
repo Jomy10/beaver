@@ -63,14 +63,14 @@ jobs:
         run: |
             . "$HOME/.cargo/env"
             cargo --version
-            $RUBY_PATH/bin/ruby --version
+            LD_LIBRARY_PATH=$RUBY_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} $RUBY_PATH/bin/ruby --version
 
       - name: Build beaver
         run: |
             . "$HOME/.cargo/env"
-            RUBY=$RUBY_PATH/bin/ruby cargo build --release --locked
+            LD_LIBRARY_PATH=$RUBY_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} RUBY=$RUBY_PATH/bin/ruby cargo build --release --locked
 
       - name: Run test suite
         run: |
             . "$HOME/.cargo/env"
-            RUBY=$RUBY_PATH/bin/ruby cargo test --release --locked
+            LD_LIBRARY_PATH=$RUBY_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} RUBY=$RUBY_PATH/bin/ruby cargo test --release --locked
